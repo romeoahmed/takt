@@ -7,7 +7,9 @@ commands below from the repository root on an Apple silicon Mac.
 
 ## Build and test
 
-UI tests launch the app.
+On a fresh checkout, run `./scripts/build-ffmpeg.sh` first. Install the
+Metal Toolchain with `xcodebuild -downloadComponent MetalToolchain` if
+needed. UI tests launch the app and use the system Open panel.
 
 ```sh
 xcodebuild -project Takt.xcodeproj -scheme Takt -destination 'platform=macOS,arch=arm64' build

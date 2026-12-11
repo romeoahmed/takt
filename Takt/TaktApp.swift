@@ -6,9 +6,19 @@ import SwiftUI
 
 @main
 struct TaktApp: App {
+  @FocusedValue(\.openMovie) private var openMovie
+
   var body: some Scene {
     WindowGroup {
       ContentView()
+    }
+    .defaultSize(width: 800, height: 480)
+    .commands {
+      CommandGroup(after: .newItem) {
+        Button("Open File…") { openMovie?.wrappedValue = true }
+          .keyboardShortcut("o")
+          .disabled(openMovie == nil)
+      }
     }
   }
 }

@@ -1,8 +1,11 @@
 # Video and subtitles
 
 Hardware and software decoding feed one Metal 4 render pass on an AppKit-hosted
-`CAMetalLayer`. Each picture carries its pixel buffer, presentation time,
-duration when known, geometry and color description.
+`CAMetalLayer`, where each timed picture carries its pixel buffer, presentation
+time, duration when known, geometry and color description. The current
+first-frame viewer draws an 8-bit SDR VideoToolbox surface on demand in an
+`MTKView`, converting its two planes to RGB and tagging the layer with the
+source color space.
 
 ## From decoder to texture
 

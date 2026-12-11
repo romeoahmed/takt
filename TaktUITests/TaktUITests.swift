@@ -2,39 +2,93 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import AppKit
 import XCTest
 
+@MainActor
 final class TaktUITests: XCTestCase {
+  func testLaunchPerformance() {
+    measure(metrics: [XCTApplicationLaunchMetric()]) { XCUIApplication().launch() }
+  }
 
-  override func setUpWithError() throws {
-    // Put setup code here. This method is called before the invocation of each test method in the class.
-
-    // In UI tests it is usually best to stop immediately when a failure occurs.
+  func testOpenReplaceAndCloseMovie() throws {
     continueAfterFailure = false
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appending(path: UUID().uuidString)
+    try files.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: directory) }
+    func copyFixture(_ filename: String) throws -> URL {
+      let fixture = try XCTUnwrap(
+        Bundle(for: Self.self).url(forResource: filename, withExtension: nil))
+      let copy = directory.appending(path: filename)
+      try files.copyItem(at: fixture, to: copy)
+      return copy
+    }
+    let movie = try copyFixture("Sync.mp4")
+    let portrait = try copyFixture("Aperture.mov")
+    let invalid = directory.appending(path: "Invalid.mp4")
+    try Data("Invalid movie".utf8).write(to: invalid)
 
-    // In UI tests it’s important to set the initial state - such as interface orientation - required for your tests before they run. The setUp method is a good place to do this.
-  }
-
-  override func tearDownWithError() throws {
-    // Put teardown code here. This method is called after the invocation of each test method in the class.
-  }
-
-  @MainActor
-  func testExample() throws {
-    // UI tests must launch the application that they test.
     let app = XCUIApplication()
     app.launch()
-
-    // Use XCTAssert and related functions to verify your tests produce the correct results.
-    // XCUIAutomation Documentation
-    // https://developer.apple.com/documentation/xcuiautomation
-  }
-
-  @MainActor
-  func testLaunchPerformance() throws {
-    // This measures how long it takes to launch your application.
-    measure(metrics: [XCTApplicationLaunchMetric()]) {
-      XCUIApplication().launch()
+    XCTAssertTrue(app.buttons["Open File…"].waitForExistence(timeout: 5))
+    func choose(_ url: URL) {
+      app.typeKey("o", modifierFlags: .command)
+      XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 5))
+      app.typeKey("g", modifierFlags: [.command, .shift])
+      app.typeText(url.path)
+      app.typeKey(.return, modifierFlags: [])
+      let open = app.sheets.buttons["OKButton"].firstMatch
+      XCTAssertTrue(open.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+      open.click()
     }
+    choose(movie)
+    let picture = app.descendants(matching: .any)["videoPicture"].firstMatch
+    XCTAssertTrue(picture.waitForExistence(timeout: 10))
+    XCTAssertEqual(picture.frame.width / picture.frame.height, 16.0 / 9.0, accuracy: 0.02)
+    let shot = picture.screenshot()
+    try assertColorBars(
+      in: shot, redAt: CGPoint(x: 0.08, y: 0.25), cyanAt: CGPoint(x: 0.94, y: 0.25))
+    let image = XCTAttachment(screenshot: shot)
+    image.name = "First H.264 frame"
+    image.lifetime = .keepAlways
+    add(image)
+
+    app.typeKey("o", modifierFlags: .command)
+    XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 5))
+    app.typeKey(.escape, modifierFlags: [])
+    XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(picture.exists)
+
+    choose(portrait)
+    let rotated = app.windows["Aperture.mov"].descendants(matching: .any)["videoPicture"].firstMatch
+    XCTAssertTrue(rotated.waitForExistence(timeout: 10))
+    XCTAssertEqual(rotated.frame.width / rotated.frame.height, 144.0 / 256.0, accuracy: 0.02)
+    try assertColorBars(
+      in: rotated.screenshot(), redAt: CGPoint(x: 0.25, y: 0.96), cyanAt: CGPoint(x: 0.25, y: 0.04))
+
+    choose(invalid)
+    XCTAssertTrue(
+      app.staticTexts["Couldn’t Open Movie"].waitForExistence(timeout: 5))
+    choose(movie)
+    XCTAssertTrue(picture.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.windows["Sync.mp4"].exists)
+    app.typeKey("w", modifierFlags: .command)
+    XCTAssertTrue(app.windows["Sync.mp4"].waitForNonExistence(timeout: 5))
   }
+
+  private func assertColorBars(in shot: XCUIScreenshot, redAt: CGPoint, cyanAt: CGPoint) throws {
+    let bitmap = NSBitmapImageRep(
+      cgImage: try XCTUnwrap(shot.image.cgImage(forProposedRect: nil, context: nil, hints: nil)))
+    func color(at point: CGPoint) throws -> NSColor {
+      let x = Int(point.x * CGFloat(bitmap.pixelsWide))
+      let y = Int(point.y * CGFloat(bitmap.pixelsHigh))
+      return try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+    }
+    let red = try color(at: redAt)
+    let cyan = try color(at: cyanAt)
+    XCTAssertGreaterThan(red.redComponent - red.blueComponent, 0.3)
+    XCTAssertGreaterThan(cyan.greenComponent - cyan.redComponent, 0.3)
+  }
+
 }

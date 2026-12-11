@@ -15,11 +15,15 @@ Pass display values directly so changing the window size in the canvas
 doesn't open a decoder. Run the app to judge scrubbing, audio and HDR output.
 [Previews in Xcode](https://developer.apple.com/documentation/swiftui/previews-in-xcode)
 
-Use a short H.264/AAC clip with a flash and a simultaneous click at several
-known times. Record those times with the fixture. Display its first decoded
-frame, then play the clip with hardware and software video decoding. Check
-sync at startup, after seeking and near the end. For a paused seek, verify
-the displayed frame first, then resume to check sync.
+[Sync.mp4](../TaktTests/Sync.mp4) is a four-second synthetic H.264/AAC movie
+(240 × 180 with a 4:3 pixel aspect ratio, displaying at 16:9; 25 fps video and
+48 kHz mono audio). At 1, 2 and 3 seconds a single white frame coincides with a
+10 ms, 1 kHz tone. Use its first picture to check geometry and color, then play
+it with hardware and software video decoding to check sync at startup, after
+seeking and near the end. For a paused seek, verify the displayed frame first,
+then resume to check sync. [Aperture.mov](../TaktTests/Aperture.mov) contains
+one frame from the same clip with a 192 × 144 clean aperture and a 90° rotation,
+displaying at 144 × 256 after pixel aspect correction.
 
 | Question                                                             | Where to check it                                                                                                                                                                                                                |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -40,23 +44,30 @@ time to stop on the same clip before tuning buffer sizes.
 
 ## Native dependencies and distribution
 
-Build FFmpeg 9.1 as shared libraries with VideoToolbox and local file input.
-Disable networking and enable only the `file` protocol
-(`--disable-network --disable-protocols --enable-protocol=file`). Add dav1d
-for AV1 software decoding and libass 0.17.5 for text subtitles with their
-first playback fixtures. Keep source versions, build options and the
-deployment target in the build script. Use the upstream build tools and a
-project-local staging prefix for all bundled libraries. Import public headers
-through Clang modules. A small C helper is appropriate for a macro or
-callback Swift cannot import.
+Run [the FFmpeg build script](../scripts/build-ffmpeg.sh) on a fresh checkout
+or after its configuration changes. It verifies the FFmpeg 9.1 release archive,
+builds arm64 shared libraries for macOS 27.0 and stages the headers, dylibs and
+LGPL notice in `build/ffmpeg/`, replacing the directory atomically on rebuilds.
+Keep networking disabled and enable only the local `file` protocol; the
+first-frame build enables the MOV/MP4 demuxer and H.264 decoder with
+VideoToolbox. Import public C headers through Clang modules, using a small C
+helper only for macros or callbacks Swift cannot import.
+
+Add dav1d for AV1 software decoding and libass 0.17.5 for text subtitles with
+their first playback fixtures. Keep source versions, build options and the
+deployment target in the build script, using the upstream build tools and a
+project-local staging prefix.
 [FFmpeg configuration](https://github.com/FFmpeg/FFmpeg/blob/n9.1/configure) · [libass build options](https://github.com/libass/libass/blob/0.17.5/configure.ac)
 
-Let Xcode link, embed and sign the dylibs in `Takt.app/Contents/Frameworks`.
-Use `@rpath` install names and the app's
-`@executable_path/../Frameworks` runpath. Inspect the archived executable
-and its transitive libraries with `otool -L` and verify their signatures
-with `codesign`. Launch the exported app on a Mac without the build prefix.
-Distribute the LGPL configuration of FFmpeg with its corresponding source,
-build instructions and license notices. Include the notices for the other
-bundled libraries alongside Takt's MPL 2.0 license.
+Xcode links, embeds and signs the dylibs in `Takt.app/Contents/Frameworks`
+using `@rpath` install names and the app's `@executable_path/../Frameworks`
+runpath. With **Sign to Run Locally**, use a Debug build for standalone
+testing. To run a hardened Release build, sign the app and embedded libraries
+with the same Apple development team. [Library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
+
+Inspect the archived executable and its transitive libraries with `otool -L`
+and verify their signatures with `codesign`. Launch the exported app on a Mac
+without the build prefix. Distribute the LGPL configuration of FFmpeg with its
+corresponding source, build instructions and license notices. Include the
+notices for the other bundled libraries alongside Takt's MPL 2.0 license.
 [Apple bundle layout](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle) · [FFmpeg distribution guidance](https://ffmpeg.org/legal.html)

@@ -12,7 +12,22 @@
   },
   "files": [
     { "kind": "folder", "path": "Takt", "target-membership": [ "Takt" ] },
-    { "kind": "folder", "path": "TaktTests", "target-membership": [ "TaktTests" ] },
+    {
+      "kind": "folder",
+      "path": "TaktTests",
+      "target-membership": [
+        "TaktTests",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "TaktUITests",
+          "inclusions": [
+            "Aperture.mov",
+            "Sync.mp4",
+          ],
+        },
+      ],
+    },
     { "kind": "folder", "path": "TaktUITests", "target-membership": [ "TaktUITests" ] },
     {
       "kind": "group",
@@ -21,6 +36,32 @@
         { "path": "<PRODUCTS>/Takt.app", "id": "5749BC4C30CBB586008E0B54", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/TaktTests.xctest", "id": "5749BC5930CBB587008E0B54", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/TaktUITests.xctest", "id": "5749BC6330CBB587008E0B54", "type": "wrapper.cfbundle", "index": false },
+      ],
+    }, {
+      "kind": "group",
+      "path": "build/ffmpeg",
+      "name": "FFmpeg",
+      "children": [
+        {
+          "path": "lib/libavformat.63.dylib",
+          "target-membership": [
+            "Takt/frameworks",
+            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+          ],
+        }, {
+          "path": "lib/libavcodec.63.dylib",
+          "target-membership": [
+            "Takt/frameworks",
+            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+          ],
+        }, {
+          "path": "lib/libavutil.61.dylib",
+          "target-membership": [
+            "Takt/frameworks",
+            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+          ],
+        },
+        { "path": "FFmpeg-LGPL-2.1.txt", "target-membership": [ "Takt/resources" ] },
       ],
     },
   ],
@@ -34,6 +75,11 @@
         "compile-sources",
         "frameworks",
         "resources",
+        {
+          "kind": "copy",
+          "name": "Embed FFmpeg",
+          "bundle-base-path": "frameworks-directory",
+        },
       ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
@@ -51,6 +97,10 @@
           "$(inherited)",
           "@executable_path/../Frameworks",
         ],
+        "LIBRARY_SEARCH_PATHS": [
+          "$(inherited)",
+          "$(PROJECT_DIR)/build/ffmpeg/lib",
+        ],
         "MARKETING_VERSION": "1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "io.github.romeoahmed.Takt",
         "PRODUCT_NAME": "$(TARGET_NAME)",
@@ -59,6 +109,7 @@
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
+        "SWIFT_OBJC_BRIDGING_HEADER": "Takt/PictureParameters.h",
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "6.0",
       },
@@ -174,6 +225,10 @@
     "GCC_WARN_UNINITIALIZED_AUTOS": "YES_AGGRESSIVE",
     "GCC_WARN_UNUSED_FUNCTION": "YES",
     "GCC_WARN_UNUSED_VARIABLE": "YES",
+    "HEADER_SEARCH_PATHS": [
+      "$(inherited)",
+      "$(SRCROOT)/build/ffmpeg/include",
+    ],
     "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
     "MACOSX_DEPLOYMENT_TARGET": "27.0",
     "MTL_ENABLE_DEBUG_INFO[config=Debug]": "INCLUDE_SOURCE",
@@ -183,6 +238,10 @@
     "SDKROOT": "macosx",
     "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG $(inherited)",
     "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
+    "SWIFT_INCLUDE_PATHS": [
+      "$(inherited)",
+      "$(SRCROOT)/Native/CFFmpeg",
+    ],
     "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
   },
   "last-upgrade": "27.2",
