@@ -71,7 +71,7 @@ final class PCMConverter {
     guard capacity > 0 else { return nil }
     var bytes = Data(count: Int(capacity) * bytesPerFrame)
     let count = bytes.withUnsafeMutableBytes {
-      taktConvertPCM(context, $0.bindMemory(to: UInt8.self).baseAddress, capacity, frame)
+      taktConvertInterleavedPCM(context, $0.bindMemory(to: UInt8.self).baseAddress, capacity, frame)
     }
     try checkFFmpeg(count)
     let start = nextOutputTime

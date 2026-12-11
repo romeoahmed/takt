@@ -88,8 +88,11 @@ struct PlayerWindowView: View {
     .accessibilityDropPoint(.center, description: "Open files in this window")
     .onDropSessionUpdated { isDropTargeted = $0.phase == .active || $0.phase == .entering }
     .fileImporter(
-      isPresented: $window.showingFilePanel, allowedContentTypes: [.movie, .audio],
-      allowsMultipleSelection: window.fileAction != .locate
+      isPresented: $window.showingFilePanel,
+      allowedContentTypes: window.fileAction == .subtitle
+        ? SubtitleSelection.fileExtensions.compactMap { UTType(filenameExtension: $0) }
+        : [.movie, .audio],
+      allowsMultipleSelection: window.fileAction == .open || window.fileAction == .append
     ) { result in
       switch result {
       case .success(let urls): window.accept(urls, action: window.fileAction)
@@ -105,6 +108,16 @@ struct PlayerWindowView: View {
       Button("OK") {}
     } message: {
       Text(window.selectionError ?? "")
+    }
+    .alert(
+      "Couldn’t Load Subtitles",
+      isPresented: Binding(
+        get: { window.playback?.subtitleError != nil },
+        set: { if !$0 { window.playback?.subtitleError = nil } })
+    ) {
+      Button("OK") {}
+    } message: {
+      Text(window.playback?.subtitleError ?? "")
     }
     .onAppear {
       if openRequest != nil {
@@ -127,15 +140,19 @@ struct PlayerWindowView: View {
         LabeledContent("File", value: window.title)
         LabeledContent("Duration", value: mediaTimeLabel(playback.duration.seconds))
           .accessibilityValue(spokenMediaTime(playback.duration.seconds))
-        if info.hasVideo {
-          LabeledContent("Video", value: "H.264")
+        if let codec = info.videoTrack?.codec {
+          LabeledContent("Video", value: codec)
+          if let range = playback.dynamicRange { LabeledContent("Dynamic Range", value: range) }
+          LabeledContent("Subtitles", value: playback.subtitleLabel)
           LabeledContent(
             "Display Size",
             value:
               "\(Int(playback.displaySize.width.rounded())) × \(Int(playback.displaySize.height.rounded()))"
           )
         }
-        if info.hasAudio { LabeledContent("Audio", value: "AAC") }
+        if let audio = info.audioTrack {
+          LabeledContent("Audio", value: audio.codec)
+        }
       }.formStyle(.grouped)
     } else {
       Text("No file details available.").foregroundStyle(.secondary)

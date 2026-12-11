@@ -10,21 +10,36 @@ import XCTest
 final class PlayerJourneyTests: XCTestCase {
   private let app = XCUIApplication()
   private let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-  private var movie: URL { directory.appending(path: "Sync.mp4") }
-  private var portrait: URL { directory.appending(path: "Aperture.mov") }
-  private var picture: XCUIElement { app.descendants(matching: .any)["videoPicture"].firstMatch }
+  private var movie: URL { directory.appending(path: "Orbit.mp4") }
+  private var portrait: URL { directory.appending(path: "Peak.mp4") }
+
+  private func picture(in file: URL) -> XCUIElement {
+    app.windows[file.lastPathComponent].descendants(matching: .any)["videoPicture"].firstMatch
+  }
 
   override func setUp() async throws {
     continueAfterFailure = false
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    for file in [movie, portrait] {
-      let fixture = try XCTUnwrap(
-        Bundle(for: Self.self).url(forResource: file.lastPathComponent, withExtension: nil))
-      try FileManager.default.copyItem(at: fixture, to: file)
-    }
     configureLaunch(resetHistory: true)
-    app.open(movie)
-    XCTAssertTrue(picture.waitForExistence(timeout: 10))
+  }
+
+  private func copyFixture(to file: URL, named name: String? = nil) throws {
+    let fixture = try XCTUnwrap(
+      Bundle(for: Self.self).url(
+        forResource: name ?? file.lastPathComponent, withExtension: nil))
+    try FileManager.default.copyItem(at: fixture, to: file)
+  }
+
+  private func openFixture(_ file: URL, paused: Bool = false) throws {
+    try copyFixture(to: file)
+    app.open(file)
+    XCTAssertTrue(picture(in: file).waitForExistence(timeout: 10))
+    if paused {
+      let window = app.windows[file.lastPathComponent]
+      let pause = window.buttons["Pause"]
+      if pause.exists { pause.click() }
+      XCTAssertTrue(window.buttons["Play"].waitForExistence(timeout: 3))
+    }
   }
 
   override func tearDown() async throws {
@@ -41,6 +56,10 @@ final class PlayerJourneyTests: XCTestCase {
 
   private func choose(_ url: URL, appending: Bool = false) {
     app.typeKey("o", modifierFlags: appending ? [.command, .shift] : .command)
+    chooseInPanel(url)
+  }
+
+  private func chooseInPanel(_ url: URL) {
     XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 5))
     app.typeKey("2", modifierFlags: .command)  // List view.
     let names = [url.lastPathComponent, url.deletingPathExtension().lastPathComponent]
@@ -58,6 +77,8 @@ final class PlayerJourneyTests: XCTestCase {
   }
 
   func testPlayInspectAndEnterFullScreen() throws {
+    try openFixture(movie)
+    let picture = self.picture(in: movie)
     let size = picture.frame.size
     XCTAssertEqual(size.width / size.height, 16.0 / 9.0, accuracy: 0.02)
     XCTAssertTrue(app.buttons["Replay"].waitForExistence(timeout: 8))
@@ -69,11 +90,10 @@ final class PlayerJourneyTests: XCTestCase {
     XCTAssertTrue(app.buttons["Play"].exists)
     XCTAssertEqual(app.staticTexts["elapsedTime"].value as? String, "2 seconds")
     XCTAssertEqual(app.sliders["playbackPosition"].label, "Playback position")
-    try assertColorBars(
-      in: picture.screenshot(), redAt: CGPoint(x: 0.08, y: 0.25), cyanAt: CGPoint(x: 0.94, y: 0.25))
+    try assertOrientationMarks(in: picture.screenshot(), portrait: false)
     try app.performAccessibilityAudit(for: [.action, .contrast])
 
-    let window = app.windows["Sync.mp4"]
+    let window = app.windows[movie.lastPathComponent]
     window.buttons["File Details"].click()
     XCTAssertTrue(window.staticTexts["Display Size"].waitForExistence(timeout: 3))
     app.menuBarItems["View"].click()
@@ -111,26 +131,26 @@ final class PlayerJourneyTests: XCTestCase {
   }
 
   func testReplaceRecoverAndBrowsePlaylist() async throws {
+    try copyFixture(to: portrait)
+    try openFixture(movie)
     app.typeKey("o", modifierFlags: .command)
     XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 5))
     app.typeKey(.escape, modifierFlags: [])
     XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 5))
-    XCTAssertTrue(picture.exists)
+    XCTAssertTrue(picture(in: movie).exists)
     choose(portrait)
-    let rotated = app.windows["Aperture.mov"].descendants(matching: .any)["videoPicture"].firstMatch
+    let rotated = picture(in: portrait)
     XCTAssertTrue(rotated.waitForExistence(timeout: 5))
     let size = rotated.frame.size
-    XCTAssertEqual(size.width / size.height, 144.0 / 256.0, accuracy: 0.02)
-    try assertColorBars(
-      in: rotated.screenshot(), redAt: CGPoint(x: 0.25, y: 0.96), cyanAt: CGPoint(x: 0.25, y: 0.04))
+    XCTAssertEqual(size.width / size.height, 9.0 / 16.0, accuracy: 0.02)
+    try assertOrientationMarks(in: rotated.screenshot(), portrait: true)
 
     let invalid = directory.appending(path: "Invalid.mp4")
     try Data("Invalid media".utf8).write(to: invalid)
     choose(invalid)
     XCTAssertTrue(app.staticTexts["Couldn’t Open File"].waitForExistence(timeout: 5))
     choose(movie)
-    XCTAssertTrue(picture.waitForExistence(timeout: 5))
-    XCTAssertTrue(app.windows["Sync.mp4"].exists)
+    XCTAssertTrue(picture(in: movie).waitForExistence(timeout: 5))
 
     let second = directory.appending(path: "Second.mp4")
     try FileManager.default.copyItem(at: movie, to: second)
@@ -143,21 +163,52 @@ final class PlayerJourneyTests: XCTestCase {
     app.outlines.staticTexts[movie.lastPathComponent].click()
     app.typeKey(.downArrow, modifierFlags: [])
     let next = app.windows[second.lastPathComponent]
-    XCTAssertTrue(
-      next.descendants(matching: .any)["videoPicture"].firstMatch.waitForExistence(timeout: 3))
+    XCTAssertTrue(picture(in: second).waitForExistence(timeout: 3))
     app.typeKey(.downArrow, modifierFlags: [])
     let audioWindow = app.windows[audio.lastPathComponent]
-    XCTAssertTrue(audioWindow.buttons["Replay"].waitForExistence(timeout: 8))
+    XCTAssertTrue(audioWindow.buttons["Pause"].waitForExistence(timeout: 3))
+    audioWindow.buttons["Pause"].click()
+    scrub(to: 0.6)
     audioWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.18)).click()
     app.typeKey(.leftArrow, modifierFlags: [])
-    XCTAssertTrue(audioWindow.buttons["Play"].waitForExistence(timeout: 3))
+    XCTAssertEqual(audioWindow.staticTexts["elapsedTime"].value as? String, "0 seconds")
     app.outlines.staticTexts[audio.lastPathComponent].click()
     app.typeKey(.upArrow, modifierFlags: [])
     XCTAssertTrue(next.waitForExistence(timeout: 3))
   }
 
-  func testResumeAndRouteCommandsToFocusedWindow() {
-    app.buttons["Pause"].click()
+  func testChooseAudioSubtitlesAndChapter() throws {
+    let url = directory.appending(path: "Transit.mkv")
+    let subtitles = directory.appending(path: "Captions.srt")
+    try copyFixture(to: subtitles, named: "caption.srt")
+    try openFixture(url, paused: true)
+
+    func chooseMenu(_ submenu: String, _ item: String) {
+      app.menuBarItems["Playback"].click()
+      app.menuItems[submenu].hover()
+      app.menuItems[item].click()
+    }
+    chooseMenu("Audio Track", "High tone (FLAC)")
+    chooseMenu("Subtitles", "Track 2 (PGS)")
+    chooseMenu("Chapters", "0:02  Return")
+    XCTAssertEqual(app.staticTexts["elapsedTime"].value as? String, "2 seconds")
+    chooseMenu("Subtitles", "Open Subtitle File…")
+    chooseInPanel(subtitles)
+    XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 5))
+    app.menuBarItems["Playback"].click()
+    app.menuItems["Subtitles"].hover()
+    XCTAssertTrue(app.menuItems["Captions.srt"].waitForExistence(timeout: 3))
+    app.typeKey(.escape, modifierFlags: [])
+    app.typeKey(.escape, modifierFlags: [])
+    app.buttons["File Details"].click()
+    XCTAssertTrue(app.staticTexts["FLAC"].waitForExistence(timeout: 3))
+    XCTAssertTrue(app.staticTexts["HLG"].exists)
+    XCTAssertTrue(app.staticTexts["Captions.srt"].exists)
+  }
+
+  func testResumeAndRouteCommandsToFocusedWindow() throws {
+    try copyFixture(to: portrait)
+    try openFixture(movie, paused: true)
     scrub(to: 0.66)
     choose(movie)
     XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 5))
@@ -166,19 +217,20 @@ final class PlayerJourneyTests: XCTestCase {
     XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
     configureLaunch(resetHistory: false)
     app.launch()
-    let first = app.windows["Sync.mp4"]
+    let first = app.windows[movie.lastPathComponent]
     XCTAssertTrue(first.buttons["Play"].waitForExistence(timeout: 5))
     XCTAssertEqual(first.staticTexts["elapsedTime"].value as? String, "2 seconds")
 
     app.typeKey("n", modifierFlags: .command)
     XCTAssertTrue(app.buttons["Open File…"].waitForExistence(timeout: 5))
     choose(portrait)
-    let second = app.windows["Aperture.mov"]
+    let second = app.windows[portrait.lastPathComponent]
     XCTAssertTrue(second.waitForExistence(timeout: 5))
     app.menuBarItems["Window"].click()
-    for key in "Sync" { app.typeKey(String(key), modifierFlags: []) }
+    for key in "Orbit" { app.typeKey(String(key), modifierFlags: []) }
     app.typeKey(.return, modifierFlags: [])
-    XCTAssertTrue(app.menuItems["Play"].waitForExistence(timeout: 5))
+    // Menu commands follow focus after the Window menu finishes switching windows.
+    XCTAssertTrue(app.menuBarItems["Playback"].menuItems["Play"].waitForExistence(timeout: 5))
     app.typeKey(.leftArrow, modifierFlags: .command)
     let rewound = first.staticTexts.matching(
       NSPredicate(format: "identifier == %@ AND value == %@", "elapsedTime", "0 seconds")
@@ -190,19 +242,24 @@ final class PlayerJourneyTests: XCTestCase {
     app.typeKey("w", modifierFlags: .command)
     XCTAssertTrue(second.waitForNonExistence(timeout: 5))
     choose(movie)
-    XCTAssertTrue(picture.waitForExistence(timeout: 5))
+    XCTAssertTrue(picture(in: movie).waitForExistence(timeout: 5))
   }
 
-  private func assertColorBars(in shot: XCUIScreenshot, redAt: CGPoint, cyanAt: CGPoint) throws {
+  private func assertOrientationMarks(in shot: XCUIScreenshot, portrait: Bool) throws {
+    add(XCTAttachment(screenshot: shot))
     let bitmap = NSBitmapImageRep(
       cgImage: try XCTUnwrap(shot.image.cgImage(forProposedRect: nil, context: nil, hints: nil)))
-    func color(at point: CGPoint) throws -> NSColor {
-      let x = Int(point.x * CGFloat(bitmap.pixelsWide))
-      let y = Int(point.y * CGFloat(bitmap.pixelsHigh))
-      return try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+    let bounds = CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+    let aspect = portrait ? CGSize(width: 9, height: 16) : CGSize(width: 16, height: 9)
+    let image = AVMakeRect(aspectRatio: aspect, insideRect: bounds)
+    func color(x: CGFloat, y: CGFloat) throws -> NSColor {
+      try XCTUnwrap(
+        bitmap.colorAt(
+          x: Int(image.minX + x * image.width), y: Int(image.minY + y * image.height)
+        )?.usingColorSpace(.sRGB))
     }
-    let red = try color(at: redAt)
-    let cyan = try color(at: cyanAt)
+    let red = try color(x: 0.25, y: portrait ? 0.75 : 0.25)
+    let cyan = try color(x: portrait ? 0.25 : 0.75, y: 0.25)
     XCTAssertGreaterThan(red.redComponent - red.blueComponent, 0.3)
     XCTAssertGreaterThan(cyan.greenComponent - cyan.redComponent, 0.3)
   }

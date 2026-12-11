@@ -152,7 +152,7 @@ struct PlayerView: View {
       if playback.info == nil {
         ProgressView("Opening file…")
       } else if hasVideo {
-        PictureView(playback: playback)
+        VideoView(playback: playback)
           .id(playback.id)
           .aspectRatio(playback.displaySize, contentMode: .fit)
           .accessibilityElement(children: .ignore)

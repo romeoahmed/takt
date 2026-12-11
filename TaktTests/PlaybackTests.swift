@@ -8,11 +8,7 @@ import Testing
 @testable import Takt
 
 @MainActor
-final class PlaybackTests {
-  private func movie() throws -> URL {
-    try #require(Bundle(for: Self.self).url(forResource: "Sync", withExtension: "mp4"))
-  }
-
+struct PlaybackTests {
   private func wait(for player: Playback, until condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(6)
     while !condition() {
@@ -53,14 +49,15 @@ final class PlaybackTests {
   func pausedSeekResumeAndReplay(useHardware: Bool) async throws {
     let player = Playback()
     defer { player.close() }
-    await player.open(try movie(), allowingHardwareDecoding: useHardware)
+    await player.open(try TestMedia.url("Orbit.mp4"), allowingHardwareDecoding: useHardware)
     try await wait(for: player) { player.position.seconds > 0.1 }
     player.togglePlayPause()
     let target = CMTime(value: 3, timescale: 1)
     player.seek(to: CMTime(value: 1, timescale: 1))
     player.seek(to: target)
     try await wait(for: player) { player.picture?.time == target }
-    #expect(player.picture?.image.accessUnsafeRawPlaneBytes { $0[0].bytes[10] > 210 } == true)
+    let picture = try #require(player.picture)
+    #expect(TestMedia.syncLampIsLit(in: picture))
     #expect(!player.isPlaying && player.synchronizer.rate == 0 && player.position == target)
     player.togglePlayPause()
     try await wait(for: player) { player.isFinished }
@@ -73,10 +70,48 @@ final class PlaybackTests {
     }
   }
 
+  @Test func switchesAudioAtTheCurrentPosition() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appending(path: "Original.mkv")
+    try FileManager.default.copyItem(at: TestMedia.url("Transit.mkv"), to: url)
+    let player = Playback()
+    defer { player.close() }
+    await player.open(url)
+    let tracks = try #require(player.info?.audioTracks)
+    try #require(tracks.count == 2)
+    try await wait(for: player) { player.position.seconds >= 0.4 }
+    // The open demux cursor can switch tracks even after the original path disappears.
+    try FileManager.default.moveItem(at: url, to: directory.appending(path: "Moved.mkv"))
+
+    let before = player.synchronizer.currentTime()
+    let picture = try #require(player.picture)
+    player.selectAudio(tracks[1].id)
+    #expect(player.synchronizer.rate == player.speed)
+    #expect(player.picture?.id == picture.id)
+    let switchTime = player.position
+    #expect(before <= switchTime && switchTime <= player.synchronizer.currentTime())
+    try await wait(for: player) { player.synchronizer.rate > 0 && player.position > switchTime }
+    #expect(player.info?.audioTrack?.id == tracks[1].id)
+
+    player.togglePlayPause()
+    let chapter = try #require(player.info?.chapters.last)
+    player.seek(to: chapter.start)
+    player.selectAudio(tracks[0].id)
+    try await wait(for: player) {
+      guard let frame = player.picture else { return false }
+      return frame.time <= chapter.start && chapter.start < frame.time + frame.duration
+    }
+    #expect(!player.isPlaying && player.synchronizer.rate == 0)
+    #expect(player.info?.audioTrack?.id == tracks[0].id)
+    #expect(player.position == chapter.start && player.currentChapterID == chapter.id)
+  }
+
   @Test func closeDuringSeekReleasesSession() async throws {
     var session: Playback? = Playback()
     weak let released = session
-    await session?.open(try movie())
+    await session?.open(try TestMedia.url("Orbit.mp4"))
     session?.seek(to: CMTime(value: 2, timescale: 1))
     session?.close()
     #expect(session?.info == nil && session?.isPlaying == false)
@@ -90,7 +125,7 @@ final class PlaybackTests {
 
   // Remux the same fixture without re-encoding. Each track has its own start and end.
   private func excerpt(audio: Range<Double>?, video: Range<Double>?) async throws -> URL {
-    let source = AVURLAsset(url: try movie())
+    let source = AVURLAsset(url: try TestMedia.url("Orbit.mp4"))
     let edit = AVMutableComposition()
     for (type, range) in [(AVMediaType.audio, audio), (.video, video)] {
       guard let range else { continue }

@@ -2,68 +2,78 @@
 
 ## Window and playlist
 
-Use **Open With → Takt** in Finder, press **⌘O**, or drop files on a window.
-Opening files replaces that window’s playlist. **⇧⌘O** appends files. Select
-a row to play it, drag to reorder, or press Delete to remove it. At the
-natural end of an item, the next starts at zero. The final item offers Replay.
-Use the toolbar or View menu to toggle the sidebar and file inspector.
-**⌃⌘I** toggles the inspector. While the playlist has focus, Up and Down
-select successive items.
-[Sidebar commands](https://developer.apple.com/documentation/swiftui/sidebarcommands) · [Inspector commands](https://developer.apple.com/documentation/swiftui/inspectorcommands)
+Open local media with **Open With → Takt** in Finder, **⌘O**, or a drop onto
+a player window. Opening files replaces that window's playlist and selects
+the first item. **⇧⌘O** appends files in selection order and skips duplicates.
+A subtitle dropped onto an open video attaches to it. Drop a movie and its
+subtitle together to open both.
 
-Video fits its display aspect ratio in a resizable window. Choose
-**View → Enter Full Screen** for native full screen. With the canvas
-focused, Escape returns to the window. Play/Pause, elapsed time, the
-scrubber and volume float over video in a dark-tinted regular
-Liquid Glass capsule. Volume opens a popover that Escape dismisses.
-Setting the slider to zero mutes playback. Unmute restores the last
-audible level, and raising the slider sets a new one. Audio-only files
-show their title and cover art, or a waveform when artwork is missing.
+Select a playlist row to open it, drag rows to reorder, or press Delete to
+remove the selection. With the list focused, Up and Down select adjacent
+items. During playback the playlist advances at the end of an item and
+starts the next at zero. The last item offers Replay.
 
-Controls recede after three idle seconds of video playback. Moving the pointer
-or navigating to the controls reveals them. They stay visible while paused,
-scrubbing, using the volume popover, tracking a menu or using VoiceOver.
-Dragging the scrubber previews the target time. Releasing it seeks and keeps
-the current play or pause state. Reduce Motion disables the fade.
-[Playing video](https://developer.apple.com/design/human-interface-guidelines/playing-video) · [Materials](https://developer.apple.com/design/human-interface-guidelines/materials) · [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)
+The toolbar and View menu toggle the playlist sidebar and File Details
+inspector. **⌃⌘I** toggles the inspector. It shows the file, duration and
+active codecs. For video it also shows display size, dynamic range and
+the selected subtitle. [Sidebar commands](https://developer.apple.com/documentation/swiftui/sidebarcommands) · [Inspector commands](https://developer.apple.com/documentation/swiftui/inspectorcommands)
 
-## Keyboard and media controls
+## Player controls
 
-Click the picture or the audio canvas to focus it. **Space** then toggles
-playback and **←/→** seek five seconds. Buttons and sliders keep their
-native keyboard behavior. VoiceOver reads elapsed time and duration in
-words and can adjust the scrubber. The Playback menu offers transport,
-speed, mute and playlist navigation.
-**⌘←/⌘→** seek from anywhere in the focused player window. Speed changes
-the synchronizer rate and the audio renderer handles pitch and volume.
-[Mac player shortcuts](https://developer.apple.com/documentation/avkit/avplayerview)
+Video fits its display aspect ratio. Choose **View → Enter Full Screen**
+for native full screen. Play/Pause, elapsed time, the scrubber, duration
+and volume (when audio is present) sit at the bottom of the window.
+Video uses a dark-tinted regular Liquid Glass capsule. Audio-only files
+use regular glass and show their title with cover art or a waveform.
 
-**⌘N** opens another window. Menu commands follow the focused window, and
-**⌘O** opens a window and its Open panel when the last window has closed.
-Each player window publishes a Now Playing session with its title, duration,
-transport commands and timestamped playback state. Starting playback requests
-application-primary status. Focusing another window or advancing a playlist
-leaves that choice intact.
+Video controls fade after three idle seconds. Moving the pointer or
+navigating to a control reveals them. They stay visible while paused,
+while a control has focus or the pointer is over the bar, and while
+scrubbing, tracking a menu, adjusting volume or using VoiceOver.
+Reduce Motion disables the fade. Dragging the scrubber previews the
+target time. Releasing it seeks and preserves the play or pause state.
+[Playing video](https://developer.apple.com/design/human-interface-guidelines/playing-video) · [Materials](https://developer.apple.com/design/human-interface-guidelines/materials)
+
+Click the canvas to focus it. **Space** toggles playback and **←/→** seek
+five seconds. Buttons and sliders keep their native keyboard behavior.
+VoiceOver reads elapsed time and duration in words and adjusts the scrubber
+in five-second steps. Setting volume to zero mutes playback. Unmute
+restores the last audible level, and raising the slider sets a new one.
+Escape dismisses the volume popover. With the canvas focused in full
+screen, Escape returns to the window.
+[Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)
+
+## Menus and system media controls
+
+The Playback menu offers transport, speed, mute and playlist navigation.
+**⌘←/⌘→** seek five seconds from anywhere in the focused player window.
+**⌥⌘←/⌥⌘→** select the previous or next item. **Audio Track** switches
+languages or mixes. **Chapters** marks the current chapter and seeks to
+the one you choose. **Subtitles** lists embedded tracks, opens an external
+file and offers **Off**.
+
+**⌘N** opens another window. After the last window closes, **⌘O** opens a
+window and its Open panel. App menu commands follow the focused window.
+Each open player publishes a Now Playing session with its title, duration,
+available commands and timestamped playback state. Starting or resuming
+playback requests application-primary status. Changing focus or advancing
+the playlist preserves the primary session.
 [Publishing media sessions](https://developer.apple.com/documentation/nowplaying/publishing-media-sessions)
 
 ## Resume
 
-Takt saves the position on pause and seek, and when a playing file is
-replaced or its window closes. Quitting saves active playback. Windows
-share one position per file. Closing a paused window preserves a newer
-position saved by another window.
-Reopening a file with a saved position restores it paused. Returning to
-the beginning or reaching the end clears that position. Restored windows
-recover their playlists. A fresh launch without restored windows reopens
-the last file paused.
+Takt saves one position per file on pause and seek. Replacing a playing
+file, closing its window or quitting also saves its position. Closing a
+paused window preserves a newer position saved by another window.
+Returning to the beginning or reaching the end clears the saved position.
 
-Each file has a read-only security-scoped bookmark. If the file moves, Takt
-uses the resolved location and attempts to renew the bookmark.
-**Locate File…** reconnects a missing item and preserves its saved position.
+A file with a saved position reopens paused. Restored windows recover
+their playlists. A fresh launch without a restored playlist reopens the
+last file paused. A file opened from Finder at launch takes precedence.
+Read-only security-scoped bookmarks let Takt resolve moved files and
+renew their bookmarks. **Locate File…** reconnects a missing item and
+preserves its position.
 [Sandbox file access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
-
-When track and subtitle selection arrive, put them in the Playback menu and
-check that two lines of subtitles remain legible above the visible controls.
 
 ## App icon direction
 

@@ -1,87 +1,104 @@
 # Playback
 
-Takt plays local H.264/AAC movies on one timeline from the first sample to
-the last. Either track can play alone.
+Takt plays local audio and video on a shared presentation timeline.
+
+## Local formats
+
+| Media      | Supported formats                                                                                                                 |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Containers | MP4 (including M4A), QuickTime, Matroska, WebM, Ogg, AVI, MPEG program and transport streams, WAV and AIFF                        |
+| Video      | AV1, VP8, VP9, H.264, HEVC, MPEG-1/2 and MPEG-4 Part 2                                                                            |
+| Audio      | Opus, Vorbis, FLAC, ALAC, AAC, MP2/MP3, AC-3/E-AC-3, DTS, TrueHD and PCM (unsigned 8-bit, signed 16/24/32-bit or 32/64-bit float) |
+| Subtitles  | Embedded ASS/SSA, SubRip, WebVTT, MP4 Timed Text, PGS and VobSub. External ASS/SSA, SRT, WebVTT and PGS.                          |
+
+VideoToolbox can accelerate H.264, HEVC, VP9 and AV1. Software decoding uses
+the same Metal presentation path. Audio is decoded to PCM, including
+multichannel tracks. [Video and subtitles](rendering.md)
 
 ## Open and read
 
-Each window owns a playback session. Its main-actor model exposes transport
-state and actions to SwiftUI. The native Open panel grants read-only access
-to the selected file. Each FFmpeg input holds that security scope until
-it closes.
+Each window owns a main-actor playback model. Its reader runs on a serial
+dispatch queue and owns the audio and video decoders. Each local input
+holds its security-scoped file access until it closes.
 [Sandbox file access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
 
-A reader actor on a serial dispatch queue owns the FFmpeg contexts.
-Each track uses the decoder returned by `av_find_best_stream`. For
-indexed local MP4 and QuickTime files, audio and video use independent
-demux cursors. Each discards the other streams and pulls packets only when
-its decoder needs input. The second file handle and index let audio
-preroll even when the video queue is full or the tracks are poorly interleaved.
+The reader chooses from decodable streams, excludes cover art from video
+selection and starts with FFmpeg's preferred audio and video tracks when
+available. It converts timestamps to `CMTime` relative to the file's start,
+preserving offsets between tracks. Chapter entries with valid start times
+are sorted on this timeline. For decoded frames it uses the best-effort
+presentation timestamp, falling back to the expected next frame time.
 
-Each decoder tries to receive a frame first. On `EAGAIN`, read and send the
-next packet for that track, then try again. At demuxer EOF, send a null
-packet and receive the remaining frames through decoder EOF.
+Audio and video each have a demux cursor and a producer task. Each decoder
+first tries to receive a frame. On `EAGAIN`, it reads and sends the next
+packet for its stream. At input EOF, it sends a null packet and receives
+the remaining frames. Audio can continue feeding the renderer while the
+video queue holds its maximum of four pictures.
 [FFmpeg decoding contract](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/avcodec.h)
 
-Video keeps up to four queued pictures plus one frame of lookahead for
-timing. Selecting a picture frees queue space. A periodic observer advances
-the queue even when an occluded window receives no display updates.
+The video decoder alternates two frame buffers so the reader can inspect
+the next timestamp before selecting the current picture. A software frame
+discarded during a seek never needs an IOSurface conversion. The display
+link advances the picture queue. A periodic observer also advances it when
+an occluded window receives no display updates.
 
 ## Audio and the playback clock
 
-The reader converts each stream's timestamps to `CMTime` relative to a
-common file origin, preserving track offsets. For reordered frames it
-uses FFmpeg's best-effort presentation timestamp. When a timestamp is
-missing, the reader continues from the expected time of the next frame.
+libswresample converts audio to interleaved Float32 PCM at the source
+sample rate. The converter preserves native speaker layouts that match
+Core Audio's bitmap order and otherwise outputs mono or stereo. Each
+`CMReadySampleBuffer` carries immutable PCM bytes, a sample count per
+channel and the first sample's presentation time.
 
-libswresample converts decoded AAC to interleaved Float32 PCM at the source
-sample rate. The converter preserves channel layouts it can represent with
-a Core Audio speaker bitmap and otherwise outputs mono or stereo. Each
-`CMReadySampleBuffer` carries immutable PCM bytes, the sample count per
-channel and the first output sample's presentation time.
+The `AVSampleBufferRenderSynchronizer` timebase drives the picture and
+progress display. It follows the audio renderer's clock when attached
+and the host clock for video-only playback. The clock starts once each
+selected track is ready or has reached its end. Pausing sets the rate to
+zero and keeps the displayed picture available for redraw. Speed changes
+update the running clock's rate. The audio renderer handles pitch and volume.
+[Timebase](https://developer.apple.com/documentation/avfoundation/avsamplebufferrendersynchronizer/timebase)
 
-One task feeds the `AVSampleBufferAudioRenderer` receiver attached to the
-synchronizer. Awaiting `enqueue` paces decoding. Both `enqueued` and
-`enqueuedWithSuggestedFlush` accept the sample. A suggested flush starts
-preroll at the reported flush time, or at the current position if no time
-is available. Cancellation and `cancelledDueToFlush` end the old loop.
-`cancelledDueToError` carries the renderer error. After the last enqueue,
-the receiver's event sequence reports output changes, flushes and failures.
-An output change triggers a refill at the current position.
+Awaiting `enqueue` on the audio renderer's receiver paces the producer.
+A suggested flush accepts the sample and requests a refill from the
+reported flush time or the current position. After the last enqueue,
+the producer listens for output changes, flushes and failures while
+playback continues. A flush cancels a pending enqueue. A renderer error
+ends playback.
 [Audio receiver](https://developer.apple.com/documentation/avfoundation/avsamplebufferaudiorenderer/receiver) · [Receiver events](https://developer.apple.com/documentation/avfoundation/avsamplebufferaudiorenderer/receiver/renderingeventsafterfinishedenqueuing)
 
-The synchronizer's timebase drives video and progress. It follows the
-audio renderer's clock when attached and the host clock for video-only
-playback. Once each selected track is ready or has reached its end,
-playback can start. Pausing sets the rate to zero and keeps the current
-picture available for redraw.
-[Timebase](https://developer.apple.com/documentation/avfoundation/avsamplebufferrendersynchronizer/timebase) · [Frame presentation](rendering.md)
+Switching audio tracks opens the selected decoder on the existing audio
+cursor. Both a track switch and an output change refill the receiver at
+the current media time. During playback the clock, queued pictures, speed
+and volume carry through the switch.
 
 ## Seek, finish and close
 
-**Seek.** Stop the clock at the target, cancel the producers, flush the
-audio receiver and discard queued pictures. Keep the displayed picture
-during preroll. Once the old producers finish, the reader seeks each cursor
-with `avformat_seek_file`. For AAC, back up by the decoder's
-`seek_preroll` samples before converting the upper bound to stream ticks.
-Flush codec buffers, reset the resampler and decode forward. Trim overlapping
-PCM to the first sample at or after the target. Show the picture covering
-the target, or clear the display before video starts or in an audio-only
-tail. Resume only if playback was running.
-[FFmpeg seek contract](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavformat/avformat.h#L2551-L2577) · [AAC preroll](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/aac/aacdec.c#L1299-L1322)
+**Seek.** Stop the clock at the target, cancel the producers, flush audio
+and discard queued pictures. Keep the displayed picture during preroll.
+Each replacement producer waits for its predecessor before seeking its
+cursor with `avformat_seek_file` and flushing the decoder.
 
-**Finish.** The file duration is an estimate until the decoders drain and
-libswresample returns its remaining PCM with zero input. Trim PCM to the
-audio track's declared end only when its duration is positive. Once all
-selected tracks have drained, use the latest sample end as the stop
-time. Register a synchronizer boundary observer and recheck the clock in
-case it has already passed. Keep the final picture if audio extends past
-video by at most one AAC frame. For a longer audio tail, clear the
-picture at the video end. Replay starts at zero.
-[Final frame timing](rendering.md#presentation) · [Resampler drain](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libswresample/swresample.h) · [Boundary observer](https://developer.apple.com/documentation/avfoundation/avsamplebufferrendersynchronizer/addboundarytimeobserver%28fortimes%3Aqueue%3Ausing%3A%29)
+Audio backs up by the greater of the decoder's declared preroll and one
+codec frame. Vorbis allows 4096 samples for overlap. Reset the resampler
+and trim PCM to the first sample at or after the target. For a coarse MPEG
+index, seek progressively farther back to find a decodable picture at or
+before the target. Reopen from the file header if the earliest timestamp
+skips the sequence header. Show the picture covering the target or clear
+the display before video starts or during an audio-only tail. Resume if
+playback was running.
+[FFmpeg seek contract](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavformat/avformat.h#L2551-L2577) · [AAC preroll](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/aac/aacdec.c#L1299-L1322) · [Vorbis I specification](https://www.xiph.org/vorbis/doc/Vorbis_I_spec.html)
+
+**Finish.** Track and container durations give an initial estimate. Drain
+the decoders and resampler, trimming PCM to the declared audio end when
+the stream has a positive duration. The latest decoded track end sets the
+final duration. Register a boundary observer and recheck the clock in case
+it has already passed that point. Keep the last picture when audio extends
+past video by at most one audio frame (1024 samples if the codec has no
+fixed frame size and its sample rate is known). A longer audio tail clears
+the picture at the video end. Replay starts at zero.
+[Final picture timing](rendering.md#presentation) · [Resampler drain](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libswresample/swresample.h) · [Boundary observer](https://developer.apple.com/documentation/avfoundation/avsamplebufferrendersynchronizer/addboundarytimeobserver%28fortimes%3Aqueue%3Ausing%3A%29)
 
 **Close or replace.** Stop the clock, cancel producers and remove time
 observers. Once outstanding reads finish, close the inputs and release
-their sandbox access. Each file gets a new playback clock and reader.
-Replacing video also replaces its Metal view. An in-flight draw retains
-its resources until GPU completion.
+their sandbox access. Each file gets a new clock and reader. An in-flight
+video draw retains its resources until GPU completion.

@@ -12,24 +12,45 @@
   },
   "files": [
     { "kind": "folder", "path": "Takt", "target-membership": [ "Takt" ] },
-    {
-      "kind": "folder",
-      "path": "TaktTests",
-      "target-membership": [
-        "TaktTests",
-      ],
-      "membership-exceptions": [
-        {
-          "target": "TaktUITests",
-          "inclusions": [
-            "Aperture.mov",
-            "Sync.mp4",
-          ],
-        },
-      ],
-    },
+    { "kind": "folder", "path": "TaktTests", "target-membership": [ "TaktTests" ] },
     { "kind": "folder", "path": "TaktUITests", "target-membership": [ "TaktUITests" ] },
     {
+      "kind": "group",
+      "name": "Test Media",
+      "children": [
+        { "path": "Fixtures/chapters.ffmeta" },
+        { "path": "Fixtures/glyph-width.ass", "target-membership": [ "TaktTests/resources" ] },
+        { "path": "Fixtures/marker.sup", "target-membership": [ "TaktTests/resources" ] },
+        {
+          "path": "Fixtures/caption.srt",
+          "target-membership": [
+            "TaktTests/resources",
+            "TaktUITests/resources",
+          ],
+        }, {
+          "path": "<PRODUCTS>/TestMedia/Orbit.mp4",
+          "target-membership": [
+            "TaktTests/resources",
+            "TaktUITests/resources",
+          ],
+        }, {
+          "path": "<PRODUCTS>/TestMedia/Peak.mp4",
+          "target-membership": [
+            "TaktTests/resources",
+            "TaktUITests/resources",
+          ],
+        }, {
+          "path": "<PRODUCTS>/TestMedia/Transit.mkv",
+          "target-membership": [
+            "TaktTests/resources",
+            "TaktUITests/resources",
+          ],
+        },
+        { "path": "<PRODUCTS>/TestMedia/Sparse.webm", "target-membership": [ "TaktTests/resources" ] },
+        { "path": "<PRODUCTS>/TestMedia/Seek.mpg", "target-membership": [ "TaktTests/resources" ] },
+        { "path": "<PRODUCTS>/TestMedia/Seek.m2ts", "target-membership": [ "TaktTests/resources" ] },
+      ],
+    }, {
       "kind": "group",
       "name": "Products",
       "children": [
@@ -39,41 +60,52 @@
       ],
     }, {
       "kind": "group",
-      "path": "build/ffmpeg",
-      "name": "FFmpeg",
+      "path": "build/media",
+      "name": "Media Libraries",
       "children": [
         {
           "path": "lib/libavformat.63.dylib",
           "target-membership": [
             "Takt/frameworks",
-            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+            { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true },
           ],
         }, {
           "path": "lib/libavcodec.63.dylib",
           "target-membership": [
             "Takt/frameworks",
-            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+            { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true },
           ],
         }, {
           "path": "lib/libavutil.61.dylib",
           "target-membership": [
             "Takt/frameworks",
-            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+            { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true },
           ],
         }, {
           "path": "lib/libswscale.10.dylib",
           "target-membership": [
             "Takt/frameworks",
-            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+            { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true },
           ],
         }, {
           "path": "lib/libswresample.7.dylib",
           "target-membership": [
             "Takt/frameworks",
-            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+            { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true },
+          ],
+        }, {
+          "path": "lib/libass.9.dylib",
+          "target-membership": [
+            "Takt/frameworks",
+            { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true },
           ],
         },
-        { "path": "FFmpeg-LGPL-2.1.txt", "target-membership": [ "Takt/resources" ] },
+        { "path": "lib/libdav1d.7.dylib", "target-membership": [ { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true } ] },
+        { "path": "lib/libfreetype.6.dylib", "target-membership": [ { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true } ] },
+        { "path": "lib/libfribidi.0.dylib", "target-membership": [ { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true } ] },
+        { "path": "lib/libharfbuzz.0.dylib", "target-membership": [ { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true } ] },
+        { "path": "lib/libunibreak.8.dylib", "target-membership": [ { "build-phase": "Takt/copy/Embed Media Libraries", "code-sign-on-copy": true } ] },
+        { "path": "Notices", "type": "folder", "target-membership": [ "Takt/resources" ] },
       ],
     },
   ],
@@ -89,7 +121,7 @@
         "resources",
         {
           "kind": "copy",
-          "name": "Embed FFmpeg",
+          "name": "Embed Media Libraries",
           "bundle-base-path": "frameworks-directory",
         },
       ],
@@ -113,7 +145,7 @@
         ],
         "LIBRARY_SEARCH_PATHS": [
           "$(inherited)",
-          "$(PROJECT_DIR)/build/ffmpeg/lib",
+          "$(PROJECT_DIR)/build/media/lib",
         ],
         "MARKETING_VERSION": "1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "io.github.romeoahmed.Takt",
@@ -123,7 +155,7 @@
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
-        "SWIFT_OBJC_BRIDGING_HEADER": "Takt/PictureParameters.h",
+        "SWIFT_OBJC_BRIDGING_HEADER": "Takt/VideoShaderTypes.h",
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "6.0",
       },
@@ -135,6 +167,7 @@
       "test-host-target": "Takt",
       "dependencies": [
         "Takt",
+        "Test Media",
       ],
       "build-phases": [
         "compile-sources",
@@ -164,6 +197,7 @@
       "test-host-target": "Takt",
       "dependencies": [
         "Takt",
+        "Test Media",
       ],
       "build-phases": [
         "compile-sources",
@@ -184,6 +218,33 @@
         "SWIFT_VERSION": "6.0",
         "TEST_TARGET_NAME": "Takt",
       },
+    }, {
+      "name": "Test Media",
+      "id": "573A069530CC4E1800FFFFFF",
+      "kind": "aggregate",
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Generate Playback Fixtures",
+          "log-environment-variables": true,
+          "input-paths": [
+            "$(SRCROOT)/scripts/generate-fixtures.zsh",
+            "$(SRCROOT)/Fixtures/chapters.ffmeta",
+            "$(SRCROOT)/Fixtures/caption.srt",
+            "$(SRCROOT)/Fixtures/marker.sup",
+          ],
+          "output-paths": [
+            "$(BUILT_PRODUCTS_DIR)/TestMedia/Orbit.mp4",
+            "$(BUILT_PRODUCTS_DIR)/TestMedia/Peak.mp4",
+            "$(BUILT_PRODUCTS_DIR)/TestMedia/Transit.mkv",
+            "$(BUILT_PRODUCTS_DIR)/TestMedia/Sparse.webm",
+            "$(BUILT_PRODUCTS_DIR)/TestMedia/Seek.mpg",
+            "$(BUILT_PRODUCTS_DIR)/TestMedia/Seek.m2ts",
+          ],
+          "shell": "/bin/sh",
+          "script": "\"$SCRIPT_INPUT_FILE_0\" \"$BUILT_PRODUCTS_DIR/TestMedia\"",
+        },
+      ],
     },
   ],
   "build-settings": {
@@ -241,7 +302,7 @@
     "GCC_WARN_UNUSED_VARIABLE": "YES",
     "HEADER_SEARCH_PATHS": [
       "$(inherited)",
-      "$(SRCROOT)/build/ffmpeg/include",
+      "$(SRCROOT)/build/media/include",
     ],
     "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
     "MACOSX_DEPLOYMENT_TARGET": "27.0",
@@ -252,10 +313,7 @@
     "SDKROOT": "macosx",
     "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG $(inherited)",
     "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
-    "SWIFT_INCLUDE_PATHS": [
-      "$(inherited)",
-      "$(SRCROOT)/Native/CFFmpeg",
-    ],
+    "SWIFT_INCLUDE_PATHS": "$(inherited) $(SRCROOT)/Native",
     "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
   },
   "last-upgrade": "27.2",

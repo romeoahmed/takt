@@ -44,9 +44,14 @@ final class PlaybackHistory {
 
   func remember(_ urls: [URL]) throws -> [UUID] {
     var updated = files
-    let ids = try urls.map { url in
+    var idsByPath: [String: UUID] = [:]
+    for (id, file) in files { idsByPath[file.path] = id }
+    var seen: Set<String> = []
+    let ids = try urls.compactMap { url -> UUID? in
+      let path = url.standardizedFileURL.path
+      guard seen.insert(path).inserted else { return nil }
       let file = try File(url)
-      let id = updated.first { $0.value.path == file.path }?.key ?? UUID()
+      let id = idsByPath[path] ?? UUID()
       updated[id] = file
       return id
     }

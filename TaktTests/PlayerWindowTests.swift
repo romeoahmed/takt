@@ -21,7 +21,7 @@ final class PlayerWindowTests {
 
   init() throws {
     defaults = try #require(UserDefaults(suiteName: suite))
-    fixture = try #require(Bundle(for: Self.self).url(forResource: "Sync", withExtension: "mp4"))
+    fixture = try TestMedia.url("Orbit.mp4")
     directory = FileManager.default.temporaryDirectory.appending(path: suite)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     window = PlayerWindow(history: PlaybackHistory(defaults: defaults))
@@ -86,6 +86,16 @@ final class PlayerWindowTests {
     #expect(restored.title == fixture.lastPathComponent)
   }
 
+  @Test func externalOpenTakesPrecedenceOverSceneRestoration() throws {
+    let previous = try history.remember([copy("Previous.mp4")])
+    let scene = try JSONEncoder().encode(Playlist(items: previous, current: previous.first))
+    window.accept([fixture], action: .open)
+    let player = try #require(window.playback)
+    window.restore(scene)
+    #expect(window.playback === player)
+    #expect(window.title == fixture.lastPathComponent)
+  }
+
   @Test func primarySessionFollowsPlayback() async throws {
     let other = PlayerWindow(history: history)
     defer { other.close() }
@@ -113,7 +123,25 @@ final class PlayerWindowTests {
     #expect(!firstSession.isApplicationPrimary && other.session?.isApplicationPrimary == true)
   }
 
-  @Test func editPlaylist() async throws {
+  @Test func dropsSubtitlesIntoThePlayingWindow() async throws {
+    let captions = try TestMedia.url("caption.srt")
+    window.accept([captions, fixture], action: .open)
+    try await wait(window) { window.playback?.subtitleTrack != nil }
+    let player = try #require(window.playback)
+    let playlist = window.playlist
+    #expect(player.isPlaying && player.subtitleSelection == .external(captions))
+
+    let damaged = directory.appending(path: "Broken.srt")
+    try Data("Invalid subtitle file".utf8).write(to: damaged)
+    window.accept([damaged], action: .open)
+    try await wait(window) { player.subtitleError != nil }
+    window.accept([captions], action: .open)
+    try await wait(window) { player.subtitleTrack != nil }
+    #expect(window.playback === player && window.playlist == playlist)
+    #expect(player.subtitleError == nil && player.isPlaying)
+  }
+
+  @Test func editsPlaylistAndReleasesTheEmptySession() async throws {
     let second = try copy("Second.mp4")
     let third = try copy("Third.mp4")
     window.accept([fixture], action: .open)
@@ -151,6 +179,7 @@ final class PlayerWindowTests {
     other.restore(try JSONEncoder().encode(window.playlist))
     try await wait(other) { other.playback?.picture != nil }
     other.seek(to: 2)
+    #expect(history.position(for: id) == 2)
     window.seek(to: 0)
     #expect(history.position(for: id) == nil)
     other.close()

@@ -6,124 +6,146 @@ import CFFmpeg
 import CoreMedia
 import Foundation
 
-struct MediaInfo: Sendable {
-  let audioFrameDuration: CMTime?
-  var hasAudio: Bool { audioFrameDuration != nil }
-  let hasVideo: Bool
-  let duration: CMTime
-  let artwork: Data?
-}
-
 actor MediaReader {
   private let executor = DispatchSerialQueue(label: "Takt.media-reader")
   nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
 
   private var audio: TrackDecoder?
   private var video: TrackDecoder?
-  private lazy var uploader = VideoSurfaceUploader()
   private var pcmConverter: PCMConverter?
   private var nominalFrameDuration = CMTime.zero
-  private var seekTarget = CMTime.zero
+  private var videoTarget = CMTime.zero
+  private var audioTarget = CMTime.zero
   private var lastFrameInterval = CMTime.zero
-  private var lookaheadPicture: VideoPicture?
+  private var lookahead: TrackDecoder.VideoFrame?
 
   func open(_ url: URL, allowingHardwareDecoding allowHardware: Bool = true) throws -> MediaInfo {
     try Task.checkCancellation()
-    let input = try DemuxInput(url)
-    let format = input.context!.pointee
-    let origin =
-      format.start_time == TaktNoTimestamp
-      ? CMTime.zero : CMTime(value: format.start_time, timescale: AV_TIME_BASE)
-    let video = try TrackDecoder(
-      input, mediaType: AVMEDIA_TYPE_VIDEO, codecID: AV_CODEC_ID_H264, origin: origin,
-      allowingHardwareDecoding: allowHardware)
-    let audio: TrackDecoder?
-    if input.streams.contains(where: { $0?.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_AAC }) {
-      // A separate cursor lets audio preroll while the video queue is full.
-      let audioInput = video == nil ? input : try DemuxInput(url)
-      audio = try TrackDecoder(
-        audioInput, mediaType: AVMEDIA_TYPE_AUDIO, codecID: AV_CODEC_ID_AAC, origin: origin)
-    } else {
-      audio = nil
+    let input = try MediaInput(url)
+    var info = try input.inspect()
+    let video = try info.videoTrack.map { track in
+      do {
+        return try TrackDecoder(
+          input, index: track.id, origin: info.origin, allowingHardwareDecoding: allowHardware)
+      } catch  where allowHardware {
+        try Task.checkCancellation()
+        return try TrackDecoder(input, index: track.id, origin: info.origin)
+      }
     }
-    guard video != nil || audio != nil else {
-      throw PlaybackError("Choose a file with H.264 video or AAC audio.")
+    let audio = try info.audioTrack.map {
+      try TrackDecoder(video == nil ? input : MediaInput(url), index: $0.id, origin: info.origin)
     }
+    close()
     self.video = video
     self.audio = audio
     if let video {
       let rate = av_guess_frame_rate(input.context, video.stream, nil)
       if rate.num > 0 { nominalFrameDuration = CMTime(value: Int64(rate.den), timescale: rate.num) }
     }
-    let containerDuration = CMTime(value: max(0, format.duration), timescale: AV_TIME_BASE)
-    let duration =
-      [video, audio].compactMap { $0?.end }
-      .map { $0.isNumeric ? $0 : containerDuration }.max() ?? .zero
-    let artwork = input.streams.lazy.compactMap { stream -> Data? in
-      guard let stream = stream?.pointee,
-        stream.disposition & AV_DISPOSITION_ATTACHED_PIC != 0,
-        let bytes = stream.attached_pic.data, stream.attached_pic.size > 0
-      else { return nil }
-      return Data(bytes: bytes, count: Int(stream.attached_pic.size))
-    }.first
-    return MediaInfo(
-      audioFrameDuration: audio?.audioFrameDuration, hasVideo: video != nil, duration: duration,
-      artwork: artwork)
+    info.audioFrameDuration = audio?.audioFrameDuration
+    return info
   }
 
   func close() {
+    videoTarget = .zero
+    audioTarget = .zero
+    lastFrameInterval = .zero
+    nominalFrameDuration = .zero
+    pcmConverter = nil
     video = nil
     audio = nil
-    lookaheadPicture = nil
+    lookahead = nil
   }
 
-  func seek(to time: CMTime) throws {
+  @discardableResult
+  func seekAudio(to time: CMTime, trackID: Int32? = nil) throws -> CMTime? {
     try Task.checkCancellation()
-    try video?.seek(to: time)
+    if let audio, let trackID, trackID != audio.stream.pointee.index {
+      self.audio = try audio.selectingAudioTrack(trackID)
+    }
+    audioTarget = time
     try audio?.seek(to: time)
     pcmConverter = nil
-    seekTarget = time
-    lastFrameInterval = .zero
-    lookaheadPicture = nil
+    return audio?.audioFrameDuration
   }
 
-  private func readVideo(_ track: TrackDecoder) throws -> VideoPicture? {
-    guard let frame = try track.receive() else { return nil }
-    let duration = mediaTime(frame.pointee.duration, in: track.stream.pointee.time_base)
-    let time = track.presentationTime(
-      frame.pointee,
-      duration: duration.isNumeric && duration > .zero ? duration : nominalFrameDuration)
-    let surface =
-      frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
-      ? frame : try uploader.upload(frame)
-    return try VideoPicture(
-      time: time, duration: duration, surface: surface, frame: frame, stream: track.stream,
-      input: track.input.context)
+  func seekVideo(to time: CMTime) throws {
+    try Task.checkCancellation()
+    videoTarget = time
+    lastFrameInterval = .zero
+    lookahead = try firstFrameForSeek(to: time)
+  }
+
+  private func firstFrameForSeek(to time: CMTime) throws -> TrackDecoder.VideoFrame? {
+    guard let track = video else { return nil }
+    // A PES index can land inside a GOP. Back up until the decoder has a
+    // sequence header and a picture at or before the requested time.
+    var anchor = time
+    var backoff = CMTime(value: 1, timescale: 1)
+    while true {
+      if let first = try probeVideo(at: anchor), first.time <= max(time, track.start) {
+        return first
+      }
+      if anchor <= track.start { break }
+      anchor = max(track.start, time - backoff)
+      backoff = backoff + backoff
+    }
+    // A timestamp seek to the stream start can still skip its first sequence header.
+    video = try track.reopened(allowingHardwareDecoding: video?.usesHardwareDevice == true)
+    return try receiveVideo()
+  }
+
+  private func probeVideo(at anchor: CMTime) throws -> TrackDecoder.VideoFrame? {
+    do {
+      try video?.seek(to: anchor)
+    } catch is FFmpegError { return nil }
+    do {
+      return try receiveVideo()
+    } catch let error as FFmpegError where error.status == TaktInvalidData { return nil }
+  }
+
+  private func receiveVideo(after previousTime: CMTime? = nil) throws -> TrackDecoder.VideoFrame? {
+    guard let video else { return nil }
+    do {
+      return try video.receiveVideo(nominalDuration: nominalFrameDuration)
+    } catch is FFmpegError where video.usesHardwareDevice {
+      // Unsupported hardware profiles can surface as ENOSYS on the first decode.
+      try Task.checkCancellation()
+      let software = try video.reopened()
+      self.video = software
+      let resume = previousTime ?? video.nextTime
+      if resume > .zero { try software.seek(to: resume) }
+      while let frame = try software.receiveVideo(nominalDuration: nominalFrameDuration) {
+        // Replaying the keyframe group must not requeue a picture already delivered.
+        if let previousTime, frame.time <= previousTime { continue }
+        return frame
+      }
+      return nil
+    }
   }
 
   func nextPicture() throws -> VideoPicture? {
-    guard let video else { return nil }
-    if lookaheadPicture == nil { lookaheadPicture = try readVideo(video) }
-    while var picture = lookaheadPicture {
-      lookaheadPicture = try readVideo(video)
-      if let next = lookaheadPicture, next.time > picture.time {
-        lastFrameInterval = next.time - picture.time
+    if lookahead == nil { lookahead = try receiveVideo() }
+    while let frame = lookahead {
+      lookahead = try receiveVideo(after: frame.time)
+      if let next = lookahead, next.time > frame.time {
+        lastFrameInterval = next.time - frame.time
       }
-      if !picture.duration.isNumeric || picture.duration <= .zero {
-        if let next = lookaheadPicture {
-          picture.duration = max(.zero, next.time - picture.time)
-        } else if video.end.isNumeric && video.end > picture.time {
-          picture.duration = video.end - picture.time
-        } else {
-          picture.duration = lastFrameInterval > .zero ? lastFrameInterval : nominalFrameDuration
-        }
+      // A sparse picture covers the gap up to its successor. Only convert the frame we return.
+      if let next = lookahead, frame.time < videoTarget && next.time <= videoTarget { continue }
+      var duration = frame.duration
+      let hasDuration = duration.isNumeric && duration > .zero
+      if lookahead == nil, let end = video?.end, end.isNumeric && end > frame.time {
+        // A MOV edit can end before the last decoded sample's declared duration.
+        let remaining = end - frame.time
+        duration = hasDuration ? min(duration, remaining) : remaining
+      } else if !hasDuration {
+        duration =
+          if let next = lookahead { max(.zero, next.time - frame.time) } else {
+            lastFrameInterval > .zero ? lastFrameInterval : nominalFrameDuration
+          }
       }
-      // Return the last frame even for a seek to EOF. Playback decides whether an audio tail clears it.
-      if lookaheadPicture == nil || picture.time >= seekTarget
-        || picture.time + picture.duration > seekTarget
-      {
-        return picture
-      }
+      return try frame.picture(duration: duration)
     }
     return nil
   }
@@ -140,11 +162,11 @@ actor MediaReader {
       let time = audio.presentationTime(
         decoded, duration: CMTime(value: Int64(decoded.nb_samples), timescale: decoded.sample_rate))
       if pcmConverter?.accepts(decoded) != true { pcmConverter = try PCMConverter(decoded) }
-      if let sample = try pcmConverter?.output(frame, at: time, from: seekTarget, until: audio.end)
+      if let sample = try pcmConverter?.output(frame, at: time, from: audioTarget, until: audio.end)
       {
         return sample
       }
     }
-    return try pcmConverter?.output(nil, from: seekTarget, until: audio.end)
+    return try pcmConverter?.output(nil, from: audioTarget, until: audio.end)
   }
 }

@@ -1,105 +1,108 @@
 # Video and subtitles
 
-Takt displays 8-bit SDR H.264 on a `CAMetalLayer` hosted by AppKit. Hardware
-and software decoding feed the same Metal 4 render pass. Each picture
-carries its pixel buffer, presentation time, duration, geometry and color
-description.
+Both decode paths produce a bi-planar pixel buffer. Each picture carries
+the timing, geometry and color information needed to draw it on the
+window's `CAMetalLayer`.
 
 ## From decoder to texture
 
-- **Hardware.** FFmpeg's default format selector negotiates
-  `AV_PIX_FMT_VIDEOTOOLBOX` with the supplied device. The decoded frame
-  already contains a Core Video pixel buffer. [VideoToolbox decoder](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/videotoolbox.c)
-- **Software.** `sws_scale_frame` converts planar 4:2:0 to NV12.
-  `av_hwframe_transfer_data` uploads the planes to a buffer from FFmpeg's
-  VideoToolbox pool and sets its attachments. The converted frame and pool
-  must agree on range. In particular, `YUVJ420P` supplies full-range
-  samples even when the frame omits the range tag.
-  [FFmpeg pixel formats](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libswscale/format.c) · [Pool and transfer](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavutil/hwcontext_videotoolbox.c)
+FFmpeg negotiates VideoToolbox with the supplied device. For AV1, Takt
+selects FFmpeg's native decoder when hardware decoding is enabled and
+VideoToolbox reports AV1 support. dav1d supplies the software path. If a
+hardware decoder fails while reading frames, the reader reopens in software
+and decodes forward from a seek point, skipping pictures already delivered.
+[FFmpeg VideoToolbox](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/videotoolbox.c) · [dav1d](https://www.videolan.org/projects/dav1d.html)
 
-After upload or decode, expose the finished image as a
-`CVReadOnlyPixelBuffer`. Retain the frame's `AVBufferRef` while the picture
-is queued, displayed or in flight on the GPU. FFmpeg recycles pool entries
-by that reference count, independently of Core Video's retain count.
-[Read-only buffer ownership](https://developer.apple.com/documentation/corevideo/cvreadonlypixelbuffer/init%28unsafebuffer%3A%29)
+For software video, the converter maps an NV12 or P010 surface from a
+VideoToolbox pool with `av_hwframe_map`. `sws_scale_frame` writes directly
+into its planes. The pool and conversion use the same sample range,
+including full range for legacy YUVJ formats. The converter sets Core
+Video attachments and releases the CPU mapping before display.
+[Pixel formats](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libswscale/format.c) · [VideoToolbox mapping and attachments](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavutil/hwcontext_videotoolbox.c)
 
-The SDR pass samples the IOSurface's luma and chroma planes at their actual
-dimensions as `r8Unorm` and `rg8Unorm`. It applies the sample range, matrix
-and chroma offset to produce RGB for a `bgra8Unorm` drawable. The layer uses
-the pixel buffer's color space, with BT.709 as the fallback. Fit the clean
-aperture using the sample aspect ratio and display transform. Clamp both
-planes' filter footprints to the visible image so padded pixels stay out
-of the picture.
+A picture exposes its image as a `CVReadOnlyPixelBuffer` and retains the
+frame's `AVBufferRef` while queued, displayed or in flight. FFmpeg uses
+that reference count to recycle surfaces, independently of Core Video
+retains. [Read-only buffer ownership](https://developer.apple.com/documentation/corevideo/cvreadonlypixelbuffer/init%28unsafebuffer%3A%29)
+
+Metal reads the IOSurface's luma and chroma planes as `r8Unorm` and
+`rg8Unorm` for NV12 or their 16-bit equivalents for P010. P010 stores ten
+bits in the high bits of each word. The shader applies sample range,
+chroma offset and the YCbCr matrix, with both filter footprints clamped to
+the clean aperture. When neither the frame nor the stream specifies a
+matrix, Takt uses BT.2020 for HDR, BT.601 for SDR up to 576 visible lines
+and BT.709 for taller SDR pictures. Display geometry accounts for sample
+aspect ratio and the display transform.
 [Metal plane textures](https://developer.apple.com/documentation/metal/mtldevice/maketexture%28descriptor%3Aiosurface%3Aplane%3A%29)
+
+## Color and dynamic range
+
+SDR uses the buffer's color space, defaulting to BT.709, and clamps RGB
+to the unit range. The drawable format is BGRA8 for eight-bit SDR and
+RGBA16Float for ten-bit SDR and HDR. HDR uses extended linear BT.2020.
+The shader decodes the transfer function and converts BT.709 or Display P3
+primaries to BT.2020 when signaled. Core Animation tone maps the result.
+
+| Source | Linear output and layer metadata                                                                                                                               |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HDR10  | The PQ EOTF maps 100 cd/m² to 1. `CAEDRMetadata.hdr10` receives available mastering-display and content-light SEI. Takt omits an incomplete mastering display. |
+| HLG    | The inverse HLG OETF produces nominal scene-linear values from 0 to 12. With `CAEDRMetadata.hlg`, the system applies the display OOTF.                         |
+
+[System tone mapping](https://developer.apple.com/documentation/metal/using-system-tone-mapping-on-video-content) · [HLG metadata](https://developer.apple.com/documentation/quartzcore/caedrmetadata/hlg)
 
 ## Presentation
 
-For each `CAMetalDisplayLink` update, convert `targetPresentationTimestamp`
-from the host clock to the session timebase with `CMSyncConvertTime`. Select
-the frame covering that media time. Use its duration if known. Otherwise,
-use the next frame's presentation timestamp as the end. For a final frame
-of unknown duration, use a reliable video-track end if available. Otherwise,
-estimate the duration from the last positive frame interval or the nominal
-frame rate. If neither is available, present the picture and use its timestamp
-as the last known video time. Hold the current picture between frames.
+On each `CAMetalDisplayLink` update, the view converts
+`targetPresentationTimestamp` from host time to the playback timebase
+with `CMSyncConvertTime`. It selects the latest picture due and holds
+it until its successor starts, even across a gap. At EOF the reader
+limits the last picture's duration to the remaining track time when a
+later track end is known. If the duration is missing, it uses that track
+end, the last positive frame interval or the nominal frame rate, in that
+order. Without any of those, the last timestamp marks the known end.
 [Seeking and end of playback](playback.md#seek-finish-and-close)
 
-Use the update's drawable and the layer's `residencySet` for drawable
-resources. Declare residency for the other resources used by the submission.
-On the Metal queue, wait for the drawable, commit the commands and signal
-the drawable, then call its `present()`. Keep the image, textures and
-uniforms alive and unmodified until GPU completion. Only then reuse the
-command allocator. A color-space change takes effect on the next drawable.
+Windows share compiled pipelines on the default Metal device. A drawable
+format gets its subtitle pipeline on first use. Each view owns its frame
+resources, command buffer and allocator and allows one draw in flight.
+The command uses the layer's `residencySet` for the drawable and the
+renderer's set for textures and uniforms. The queue waits for the drawable,
+commits the commands and signals the drawable before presentation. GPU
+completion releases the frame lease held by the submission and permits
+allocator reuse. Layer color-space, format and metadata changes take
+effect on the next drawable.
 [Metal 4 submission](https://developer.apple.com/documentation/metal/drawing-a-triangle-with-metal-4) · [Layer residency](https://developer.apple.com/documentation/quartzcore/cametallayer/residencyset)
 
-## Planned AV1 and HDR support
+## Subtitles
 
-For AV1, try the native FFmpeg decoder with hardware acceleration and use
-libdav1d for software fallback. For 10-bit P010, map the two planes to
-`r16Unorm` and `rg16Unorm`. Each sample occupies the upper ten bits of a
-16-bit word. [Native AV1 decoder](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/av1dec.c)
+Selecting a track loads its cues and releases file access when reading
+finishes. Embedded cues use the movie's time origin. External cue times are
+relative to playback zero. FFmpeg reads the selected stream on a separate
+cursor for embedded tracks and external SRT, WebVTT and PGS files. For text
+it supplies timed ASS events to libass. Standalone ASS/SSA
+scripts go directly to libass, preserving headers, styles and embedded
+fonts. Container font attachments are registered before selecting the
+Core Text font provider. Converted text enables Unicode line breaking.
+[FFmpeg subtitle decoding](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavfilter/vf_subtitles.c) · [libass API](https://github.com/libass/libass/blob/0.17.5/libass/ass.h)
 
-For HDR, convert the source transfer function and primaries to linear
-BT.2020. Use an `rgba16Float` layer with `CGColorSpace.extendedLinearITUR_2020`
-and extended dynamic range enabled. Set the layer's metadata before acquiring
-the drawable. Core Animation applies the display tone mapping.
+At presentation time libass renders the active events at drawable size.
+Native ASS/SSA uses the clean aperture in display orientation, before
+sample-aspect correction. libass derives pixel aspect from that storage
+size and the drawable unless the script supplies its own layout resolution.
+Converted plain text uses square pixels. Takt copies the visible bytes of
+each mask row and draws the masks in script order. For SDR, script and
+video YCbCr conversions share FFmpeg's luma coefficients.
 
-| Content | Linear output and layer metadata                                                                                                                                |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SDR     | Express RGB relative to reference white. Clear HDR metadata.                                                                                                    |
-| HDR10   | Decode PQ to luminance. Pass available mastering-display and content-light metadata to `CAEDRMetadata.hdr10`. At an optical output scale of 100, 1 is 100 nits. |
-| HLG     | Apply the inverse OETF and preserve the nominal scene-linear range of 0–12. With HLG metadata, the system applies the display OOTF.                             |
+PGS and VobSub rectangles use their decoded palette and canvas. DVD
+streams without a declared canvas use the video raster. Takt keeps the
+rectangles compressed and looks up the latest display set by start time,
+including when seeking into a cue. An expired or empty set clears the
+overlay.
 
-Blend subtitles in the same linear space before tone mapping, with
-reference white expressed in the active SDR, PQ or HLG scale. Compare
-black level, reference white, highlights and subtitle brightness against
-AVFoundation on the same display.
-[System tone mapping](https://developer.apple.com/documentation/metal/using-system-tone-mapping-on-video-content) · [HLG metadata](https://developer.apple.com/documentation/quartzcore/caedrmetadata/hlg)
-
-## Planned subtitles
-
-Use the session timebase for subtitle presentation. For external subtitles,
-let the user grant read access to the file or its folder. Load standalone
-ASS and SSA files with libass. For formats such as SubRip,
-decode text to ASS with FFmpeg's `avcodec_decode_subtitle2`. Feed the
-decoder's subtitle header and timed ASS events to libass, using milliseconds for
-`ass_process_chunk`. Register embedded fonts and use Core Text for system
-fonts. A fully loaded track can render at any seek position. For streamed
-subtitles, restore events already active at the target so a seek into the
-middle of a line shows it immediately.
-[FFmpeg SubRip decoder](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/srtdec.c) · [libass API](https://github.com/libass/libass/blob/0.17.5/libass/ass.h)
-
-Use libass's Unicode line breaking for converted text such as Japanese
-SubRip subtitles. Build with libunibreak for this feature. Preserve the
-authored wrapping of native ASS scripts.
-[FFmpeg's subtitle wrapping policy](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavfilter/vf_subtitles.c#L512-L522)
-
-Set libass's storage size to the video's original pixel dimensions and its
-frame size to the output area in backing pixels, including any configured
-margins. Update the output geometry on resize or display changes. At the
-current media time, blend the masks from `ass_render_frame` in list order.
-Step by stride and copy only the visible width of each row. Combine coverage
-with inverted ASS transparency and honor the track's color matrix. Reuse
-unchanged masks across GPU submissions. For PGS and VobSub, draw FFmpeg's
-bitmap rectangles with their palette and display times in the same pass.
-[libass image layout and geometry](https://github.com/libass/libass/blob/0.17.5/libass/ass.h) · [ASS color semantics](https://github.com/libass/libass/blob/0.17.5/libass/ass_types.h)
+Unchanged subtitle images reuse their textures and packed parameter
+buffer. Each tile draw binds its texture and buffer offset in the same
+Metal 4 argument table. Metal snapshots the bindings when the draw is
+encoded. In HDR the shader converts subtitle sRGB to linear BT.2020 at
+graphics white (203 cd/m² for PQ, 75% signal for HLG). Core Animation
+tone maps the combined picture.
+[Metal argument tables](https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/setargumenttable%28_%3Astages%3A%29) · [ASS image layout](https://github.com/libass/libass/blob/0.17.5/libass/ass.h) · [ASS color semantics](https://github.com/libass/libass/blob/0.17.5/libass/ass_types.h)

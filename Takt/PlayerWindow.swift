@@ -17,7 +17,7 @@ struct Playlist: Codable, Equatable {
 @Observable @MainActor
 final class PlayerWindow: nonisolated Identifiable, MediaSessionRepresentable {
   enum SelectionReason { case selection, restoration, advance }
-  enum FileAction { case open, append, locate }
+  enum FileAction { case open, append, locate, subtitle }
 
   nonisolated let id = UUID().uuidString
   let history: PlaybackHistory
@@ -47,19 +47,46 @@ final class PlayerWindow: nonisolated Identifiable, MediaSessionRepresentable {
   func accept(_ urls: [URL], action: FileAction) {
     guard let first = urls.first else { return }
     do {
-      if action == .locate {
+      switch action {
+      case .open:
+        var media: [URL] = []
+        var subtitle: URL?
+        for url in urls {
+          if SubtitleSelection.fileExtensions.contains(url.pathExtension.lowercased()) {
+            if subtitle == nil { subtitle = url }
+          } else {
+            media.append(url)
+          }
+        }
+        if media.isEmpty {
+          try attachSubtitle(first)
+        } else {
+          let ids = try history.remember(media)
+          playlist.items = ids
+          if ids.count > 1 { sidebarVisibility = .all }
+          select(ids[0], subtitle: subtitle)
+        }
+      case .append:
+        let ids = try history.remember(urls)
+        let included = Set(playlist.items)
+        playlist.items.append(contentsOf: ids.filter { !included.contains($0) })
+        if playlist.items.count > 1 { sidebarVisibility = .all }
+        if playlist.current == nil { select(ids[0]) }
+      case .locate:
         guard let current = playlist.current else { return }
         try history.relocate(current, to: first)
         select(current, reason: .restoration)
-        return
+      case .subtitle:
+        try attachSubtitle(first)
       }
-      let ids = try history.remember(urls)
-      if action != .append { playlist.items = [] }
-      var included = Set(playlist.items)
-      playlist.items.append(contentsOf: ids.filter { included.insert($0).inserted })
-      if playlist.items.count > 1 { sidebarVisibility = .all }
-      if action != .append || playlist.current == nil { select(ids[0]) }
     } catch { reportSelectionError(error) }
+  }
+
+  private func attachSubtitle(_ url: URL) throws {
+    guard let playback, playback.info?.hasVideo == true else {
+      throw PlaybackError("Open a video before adding subtitles.")
+    }
+    playback.selectSubtitle(.external(url))
   }
 
   func reportSelectionError(_ error: Error) {
@@ -69,6 +96,8 @@ final class PlayerWindow: nonisolated Identifiable, MediaSessionRepresentable {
 
   func restore(_ data: Data?) {
     defer { history.launchFile = nil }
+    // A Finder open can select a file before SwiftUI restores this window.
+    guard playback == nil, bookmarkError == nil else { return }
     if let data, let saved = try? JSONDecoder().decode(Playlist.self, from: data) {
       playlist = saved
       if saved.items.count > 1 { sidebarVisibility = .all }
@@ -79,7 +108,7 @@ final class PlayerWindow: nonisolated Identifiable, MediaSessionRepresentable {
     }
   }
 
-  func select(_ id: UUID, reason: SelectionReason = .selection) {
+  func select(_ id: UUID, reason: SelectionReason = .selection, subtitle: URL? = nil) {
     let previous = playback
     stopPlayback()
     bookmarkError = nil
@@ -106,6 +135,7 @@ final class PlayerWindow: nonisolated Identifiable, MediaSessionRepresentable {
           session = nil
           return
         }
+        if let subtitle, info.hasVideo { player.selectSubtitle(.external(subtitle)) }
         cover = info.artwork.flatMap(NSImage.init(data:))
         history.didOpen(id)
         if session == nil { session = MediaSession(self) }

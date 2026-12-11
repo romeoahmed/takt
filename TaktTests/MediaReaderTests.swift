@@ -7,31 +7,21 @@ import Testing
 
 @testable import Takt
 
-final class MediaReaderTests {
-  private func fixture(_ name: String = "Sync.mp4") throws -> URL {
-    try #require(Bundle(for: Self.self).url(forResource: name, withExtension: nil))
-  }
-
-  private func isFlash(_ picture: VideoPicture) -> Bool {
-    picture.image.accessUnsafeRawPlaneBytes { planes in
-      // The leftmost bar is red except during the one-frame white flash.
-      planes[0].bytes[10] > 210
-    }
-  }
-
+struct MediaReaderTests {
   @Test(arguments: [true, false])
   func decodesAndSeeksInSync(useHardware: Bool) async throws {
     let reader = MediaReader()
-    let info = try await reader.open(fixture(), allowingHardwareDecoding: useHardware)
+    let info = try await reader.open(
+      TestMedia.url("Orbit.mp4"), allowingHardwareDecoding: useHardware)
     #expect(info.hasAudio && info.hasVideo && info.duration.seconds == 4)
     var flashes = [CMTime]()
     var videoEnd = CMTime.zero
     var frames = 0
     while let frame = try await reader.nextPicture() {
       #expect(frame.isHardwareDecoded == useHardware)
-      #expect(frame.displaySize == CGSize(width: 320, height: 180))
+      #expect(frame.displaySize == CGSize(width: 1920, height: 1080))
       #expect(frame.time == videoEnd)
-      if isFlash(frame) { flashes.append(frame.time) }
+      if TestMedia.syncLampIsLit(in: frame) { flashes.append(frame.time) }
       videoEnd = frame.time + frame.duration
       frames += 1
     }
@@ -58,9 +48,11 @@ final class MediaReaderTests {
 
     for second in [3, 1, 2] {
       let target = CMTime(value: Int64(second * 48_000 + 23), timescale: 48_000)
-      try await reader.seek(to: target)
+      try await reader.seekVideo(to: target)
+      try await reader.seekAudio(to: target)
       let frame = try #require(try await reader.nextPicture())
-      #expect(isFlash(frame) && frame.time <= target && frame.time + frame.duration > target)
+      #expect(TestMedia.syncLampIsLit(in: frame))
+      #expect(frame.time <= target && frame.time + frame.duration > target)
       let pcm = try #require(try await reader.nextAudioBuffer())
       #expect(pcm.presentationTimeStamp == target)
       #expect(
@@ -68,19 +60,40 @@ final class MediaReaderTests {
           $0.bindMemory(to: Float.self).contains { abs($0) > 0.025 }
         } == true)
     }
+
+    try await reader.seekVideo(to: CMTime(value: 1, timescale: 1))
+    let retained = try #require(try await reader.nextPicture())
+    _ = try await reader.open(TestMedia.url("Orbit.mp4"), allowingHardwareDecoding: useHardware)
+    let first = try #require(try await reader.nextPicture())
+    #expect(first.time == .zero && !TestMedia.syncLampIsLit(in: first))
+    #expect(TestMedia.syncLampIsLit(in: retained))
   }
 
   @Test(arguments: [true, false])
   func appliesCleanApertureBeforeTrackRotation(useHardware: Bool) async throws {
     let reader = MediaReader()
-    let info = try await reader.open(fixture("Aperture.mov"), allowingHardwareDecoding: useHardware)
+    let info = try await reader.open(
+      TestMedia.url("Peak.mp4"), allowingHardwareDecoding: useHardware)
     #expect(!info.hasAudio)
     let picture = try #require(try await reader.nextPicture())
-    #expect(picture.displaySize == CGSize(width: 144, height: 256))
+    #expect(picture.displaySize == CGSize(width: 1062, height: 1888))
     let topLeft = picture.vertices.topLeft
     #expect(topLeft.x == -1 && topLeft.y == -1)
-    #expect(abs(topLeft.z * Float(picture.image.size.width) - 24) < 0.001)
-    #expect(abs(topLeft.w * Float(picture.image.size.height) - 18) < 0.001)
+    #expect(abs(topLeft.z * Float(picture.image.size.width) - 16) < 0.001)
+    #expect(abs(topLeft.w * Float(picture.image.size.height) - 9) < 0.001)
+  }
+
+  @Test func seeksBetweenSparsePictures() async throws {
+    let reader = MediaReader()
+    _ = try await reader.open(TestMedia.url("Sparse.webm"), allowingHardwareDecoding: false)
+    // Each picture declares 40 ms of samples. The following picture starts a second later.
+    for second in [1, 0] {
+      let target = CMTime(value: Int64(second * 2 + 1), timescale: 2)
+      try await reader.seekVideo(to: target)
+      let picture = try #require(try await reader.nextPicture())
+      #expect(picture.time.seconds == Double(second))
+      #expect(picture.time + picture.duration < target)
+    }
   }
 
   @Test func rejectsInvalidMovie() async throws {
@@ -88,6 +101,6 @@ final class MediaReaderTests {
     try Data("Not a movie".utf8).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
     let reader = MediaReader()
-    await #expect(throws: PlaybackError.self) { try await reader.open(url) }
+    await #expect(throws: FFmpegError.self) { try await reader.open(url) }
   }
 }

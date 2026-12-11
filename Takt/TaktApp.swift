@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import CoreMedia
 import SwiftUI
 
 extension FocusedValues {
@@ -78,6 +79,55 @@ private struct PlayerCommands: Commands {
       }
       .disabled(window?.isReady != true)
       Divider()
+      if let window, let player = window.playback, let info = player.info {
+        if info.audioTracks.count > 1 {
+          Picker(
+            "Audio Track",
+            selection: Binding(
+              get: { info.audioTrack?.id }, set: { if let id = $0 { player.selectAudio(id) } })
+          ) {
+            ForEach(info.audioTracks) { track in
+              Text(track.label).tag(Optional(track.id))
+            }
+          }.pickerStyle(.menu)
+        }
+        if info.hasVideo {
+          Menu("Subtitles") {
+            Picker(
+              "Subtitle Track",
+              selection: Binding(
+                get: { player.subtitleSelection }, set: { player.selectSubtitle($0) })
+            ) {
+              Text("Off").tag(nil as SubtitleSelection?)
+              ForEach(info.subtitleTracks) { track in
+                Text(track.label).tag(Optional(SubtitleSelection.embedded(track.id)))
+              }
+              if case .external(let url) = player.subtitleSelection {
+                Text(url.lastPathComponent).tag(player.subtitleSelection)
+              }
+            }.pickerStyle(.inline)
+            Button("Open Subtitle File…") { window.showPanel(.subtitle) }
+          }
+        }
+        if !info.chapters.isEmpty {
+          Picker(
+            "Chapters",
+            selection: Binding(
+              get: { player.currentChapterID },
+              set: { id in
+                if let chapter = info.chapters.first(where: { $0.id == id }) {
+                  window.seek(to: chapter.start.seconds)
+                }
+              })
+          ) {
+            ForEach(info.chapters) { chapter in
+              Text("\(mediaTimeLabel(chapter.start.seconds))  \(chapter.title)").tag(
+                Optional(chapter.id))
+            }
+          }.pickerStyle(.menu)
+        }
+        Divider()
+      }
       Button("Previous Item") { window?.selectNeighbor(-1) }
         .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(
           window?.neighbor(-1) == nil)

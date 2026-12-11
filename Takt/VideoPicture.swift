@@ -20,10 +20,13 @@ private final class SurfaceLease: @unchecked Sendable {
 
 struct VideoPicture: Sendable {
   private let lease: SurfaceLease
+  var id: ObjectIdentifier { ObjectIdentifier(lease) }
   let time: CMTime
-  var duration: CMTime
+  let duration: CMTime
   let isHardwareDecoded: Bool
   let image: CVReadOnlyPixelBuffer
+
+  let orientedStorageSize: CGSize
   let displaySize: CGSize
   // Clip-space position and top-left-origin texture coordinates in strip order.
   let vertices:
@@ -31,18 +34,32 @@ struct VideoPicture: Sendable {
       topLeft: SIMD4<Float>, bottomLeft: SIMD4<Float>, topRight: SIMD4<Float>,
       bottomRight: SIMD4<Float>
     )
-  let lumaCoefficients: SIMD2<Float>
   let chromaOffset: SIMD2<Float>
+
+  let isTenBit: Bool
+  let isFullRange: Bool
+  let hdr: HDRPresentation?
+  let hdrPrimaries: HDRPrimaries
+  let matrix: YCbCrMatrix
+  var sampleRange: SIMD4<Float> {
+    // P010 occupies the upper ten bits of a normalized 16-bit component.
+    let maxCode: Float = isTenBit ? 65535 / 64 : 255
+    let unit: Float = isTenBit ? 4 : 1
+    let fullScale = maxCode / (isTenBit ? 1023 : 255)
+    return isFullRange
+      ? [0, fullScale, 128 * unit / maxCode, fullScale]
+      : [16 * unit / maxCode, maxCode / (219 * unit), 128 * unit / maxCode, maxCode / (224 * unit)]
+  }
 
   init(
     time: CMTime, duration: CMTime, surface: UnsafeMutablePointer<AVFrame>,
     frame: UnsafeMutablePointer<AVFrame>, stream: UnsafeMutablePointer<AVStream>,
     input: UnsafeMutablePointer<AVFormatContext>?
   ) throws {
-    let f = frame.pointee
+    let decoded = frame.pointee
     self.time = time
     self.duration = duration
-    isHardwareDecoded = f.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
+    isHardwareDecoded = decoded.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
     guard let storage = surface.pointee.data.3, let buffer = surface.pointee.buf.0 else {
       throw PlaybackError("The decoded picture has no pixel buffer.")
     }
@@ -51,23 +68,33 @@ struct VideoPicture: Sendable {
       .takeUnretainedValue()
     image = CVReadOnlyPixelBuffer(unsafeBuffer: pixels)
     let format = image.pixelFormatType.rawValue
-    guard
-      [
-        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-      ].contains(format),
-      f.color_trc != AVCOL_TRC_SMPTE2084, f.color_trc != AVCOL_TRC_ARIB_STD_B67
-    else { throw PlaybackError("This version displays 8-bit SDR H.264 video.") }
-
+    switch format {
+    case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: (isTenBit, isFullRange) = (false, false)
+    case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: (isTenBit, isFullRange) = (false, true)
+    case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange: (isTenBit, isFullRange) = (true, false)
+    case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: (isTenBit, isFullRange) = (true, true)
+    default: throw PlaybackError("The decoded surface is not bi-planar 4:2:0 video.")
+    }
+    hdr = HDRPresentation(frame: frame, parameters: stream.pointee.codecpar)
+    let primaries =
+      decoded.color_primaries == AVCOL_PRI_UNSPECIFIED
+      ? stream.pointee.codecpar.pointee.color_primaries : decoded.color_primaries
+    hdrPrimaries =
+      switch primaries {
+      case AVCOL_PRI_BT709: HDRPrimariesBT709
+      case AVCOL_PRI_SMPTE432: HDRPrimariesDisplayP3
+      default: HDRPrimariesBT2020
+      }
     let sar = av_guess_sample_aspect_ratio(input, stream, frame)
     let pixelWidth = sar.num > 0 && sar.den > 0 ? CGFloat(sar.num) / CGFloat(sar.den) : 1
     let size = image.size
-    let aperture = Self.visibleRect(f, in: stream, bufferSize: size)
+    let aperture = Self.visibleRect(decoded, in: stream, bufferSize: size)
     guard aperture.width > 0, aperture.height > 0 else {
       throw PlaybackError("The video has no visible picture area.")
     }
     let rect = CGRect(x: 0, y: 0, width: aperture.width * pixelWidth, height: aperture.height)
     let transform = Self.displayTransform(frame, stream)
+    orientedStorageSize = aperture.applying(transform).size
     let bounds = rect.applying(transform)
     guard bounds.width > 0, bounds.height > 0 else {
       throw PlaybackError("The video has invalid display dimensions.")
@@ -84,27 +111,20 @@ struct VideoPicture: Sendable {
     }
     vertices = (vertex(0, 0), vertex(0, 1), vertex(1, 0), vertex(1, 1))
 
-    lumaCoefficients = try Self.lumaCoefficients(
-      for: f.colorspace, imageHeight: Int(aperture.height))
+    matrix = try YCbCrMatrix(
+      space: decoded.colorspace == AVCOL_SPC_UNSPECIFIED
+        ? stream.pointee.codecpar.pointee.color_space : decoded.colorspace,
+      imageHeight: Int(aperture.height), hdr: hdr != nil)
     var x: Int32 = 0
     var y: Int32 = 128
-    if f.chroma_location != AVCHROMA_LOC_UNSPECIFIED {
-      try checkFFmpeg(av_chroma_location_enum_to_pos(&x, &y, f.chroma_location))
+    let chromaLocation =
+      decoded.chroma_location == AVCHROMA_LOC_UNSPECIFIED
+      ? stream.pointee.codecpar.pointee.chroma_location : decoded.chroma_location
+    if chromaLocation != AVCHROMA_LOC_UNSPECIFIED {
+      try checkFFmpeg(av_chroma_location_enum_to_pos(&x, &y, chromaLocation))
     }
     chromaOffset = SIMD2(
       (0.5 - Float(x) / 256) / Float(size.width), (0.5 - Float(y) / 256) / Float(size.height))
-  }
-
-  private static func lumaCoefficients(
-    for space: AVColorSpace, imageHeight: Int
-  ) throws -> SIMD2<Float> {
-    switch space {
-    case AVCOL_SPC_BT709: [0.2126, 0.0722]
-    case AVCOL_SPC_BT2020_NCL: [0.2627, 0.0593]
-    case AVCOL_SPC_SMPTE170M, AVCOL_SPC_BT470BG: [0.299, 0.114]
-    case AVCOL_SPC_UNSPECIFIED: imageHeight > 576 ? [0.2126, 0.0722] : [0.299, 0.114]
-    default: throw PlaybackError("The video uses an unsupported color matrix.")
-    }
   }
 
   private static func visibleRect(
@@ -139,19 +159,34 @@ struct VideoPicture: Sendable {
   private static func displayTransform(
     _ frame: UnsafeMutablePointer<AVFrame>, _ stream: UnsafeMutablePointer<AVStream>
   ) -> CGAffineTransform {
-    let parameters = stream.pointee.codecpar.pointee
-    let matrix = av_frame_get_side_data(frame, AV_FRAME_DATA_DISPLAYMATRIX)?.pointee
-    let trackMatrix = av_packet_side_data_get(
-      parameters.coded_side_data, parameters.nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX)?.pointee
-    guard (matrix?.size ?? trackMatrix?.size ?? 0) >= 9 * MemoryLayout<Int32>.size,
-      let data = matrix?.data ?? trackMatrix?.data
+    typealias Matrix = (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32)
+    guard
+      let matrix = videoSideData(
+        Matrix.self, frame: frame, parameters: stream.pointee.codecpar,
+        frameType: AV_FRAME_DATA_DISPLAYMATRIX, packetType: AV_PKT_DATA_DISPLAYMATRIX)
     else { return .identity }
-    func coefficient(_ index: Int) -> CGFloat {
-      let value = UnsafeRawPointer(data).loadUnaligned(
-        fromByteOffset: index * MemoryLayout<Int32>.stride, as: Int32.self)
-      return CGFloat(value) / 65536
-    }
     return CGAffineTransform(
-      a: coefficient(0), b: coefficient(1), c: coefficient(3), d: coefficient(4), tx: 0, ty: 0)
+      a: CGFloat(matrix.0) / 65536, b: CGFloat(matrix.1) / 65536,
+      c: CGFloat(matrix.3) / 65536, d: CGFloat(matrix.4) / 65536, tx: 0, ty: 0)
   }
+}
+
+/// Frame metadata can change during playback. The stream supplies defaults.
+func videoSideData<T: BitwiseCopyable>(
+  _ type: T.Type, frame: UnsafeMutablePointer<AVFrame>,
+  parameters: UnsafePointer<AVCodecParameters>,
+  frameType: AVFrameSideDataType, packetType: AVPacketSideDataType
+) -> T? {
+  if let side = av_frame_get_side_data(frame, frameType)?.pointee,
+    side.size >= MemoryLayout<T>.size, let bytes = side.data
+  {
+    return UnsafeRawPointer(bytes).loadUnaligned(as: type)
+  }
+  let stream = parameters.pointee
+  guard
+    let side = av_packet_side_data_get(
+      stream.coded_side_data, stream.nb_coded_side_data, packetType)?.pointee,
+    side.size >= MemoryLayout<T>.size, let bytes = side.data
+  else { return nil }
+  return UnsafeRawPointer(bytes).loadUnaligned(as: type)
 }

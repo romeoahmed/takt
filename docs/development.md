@@ -2,100 +2,107 @@
 
 Use the **Takt** scheme with **My Mac** as the destination. Xcode 27.2
 supplies the macOS 27.2 SDK and Swift 6.4 compiler. The IDE, `xcodebuild`
-and Apple's Xcode MCP tools use the same native project.
+and Apple's Xcode MCP tools use the same project.
 [Build and test](../AGENTS.md#build-and-test) · [Xcode tools for agents](https://developer.apple.com/documentation/xcode/giving-external-agents-access-to-xcode)
 
-## Bundle metadata and signing
+## Native media libraries
 
-`INFOPLIST_FILE` points to `Takt-Info.plist` at the repository root. It
-declares Takt as an alternate viewer for MPEG-4 video, QuickTime movies
-and MPEG-4 audio. Xcode merges those entries with the target’s generated
-metadata in `Takt.app/Contents/Info.plist`. Keep the source plist outside
-Copy Bundle Resources. [Document types](../Takt-Info.plist) · [Xcode’s Info.plist workflow](https://developer.apple.com/documentation/bundleresources/managing-your-app-s-information-property-list)
+`./scripts/build-media.zsh` verifies the pinned source archives in
+`build/downloads/` and builds arm64 shared libraries for macOS 27.0.
+It installs the headers, ABI-versioned dylibs and license notices together
+in `build/media/`. A failed build leaves the previous installation available.
+When the recipe and tool versions match, the script verifies the installed
+files and reuses them. Pass `--force` to rebuild from the cached archives.
+[Build script](../scripts/build-media.zsh)
 
-`Takt.entitlements` supplies the app-scoped bookmark entitlement at
-signing. Target settings also enable App Sandbox, read-only access to
-user-selected files and Hardened Runtime. Inspect the signed entitlements
-with `codesign -d --entitlements - Takt.app`.
-[Entitlements](../Takt/Takt.entitlements) · [App Sandbox](https://developer.apple.com/documentation/xcode/configuring-the-macos-app-sandbox)
+FFmpeg demuxes local files, decodes audio and video, scales pictures and
+converts audio to PCM. Its only enabled protocol is `file`. dav1d provides
+software AV1 decoding. libass uses FreeType, FriBidi, HarfBuzz and
+libunibreak for subtitles, with system font discovery through Core Text.
+Swift imports `CFFmpeg` and `CLibass`. Keep C helpers for macros, callbacks
+and pointer arrays that Swift cannot express directly.
+[Module map](../Native/module.modulemap) · [FFmpeg configuration](https://github.com/FFmpeg/FFmpeg/blob/n9.1/configure) · [libass build guidance](https://github.com/libass/libass/blob/0.17.5/README.md#building)
 
 ## Playback fixtures and tests
 
-| Fixture                                   | What to look for                                                                                                                                                                                                            |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Sync.mp4](../TaktTests/Sync.mp4)         | Four seconds of H.264 at 25 fps and mono AAC at 48 kHz. The 240 × 180 image has a 4:3 pixel aspect ratio and displays at 16:9. At 1, 2 and 3 seconds, the color bars turn white for one frame as a 10 ms, 1 kHz tone plays. |
-| [Aperture.mov](../TaktTests/Aperture.mov) | One frame from the same clip. A 192 × 144 clean aperture, the pixel aspect ratio and a 90° rotation produce a 144 × 256 picture.                                                                                            |
+Both test bundles depend on the **Test Media** target. Xcode generates six
+clips in `TestMedia/` under the build products and copies each bundle's
+declared resources. To play the clips yourself, run
+`./scripts/generate-fixtures.zsh` and open them from `build/fixtures/`.
+The generator reads the chapter map, caption and bitmap cue from
+`Fixtures/`. The ASS glyph-width script goes directly into the unit test
+bundle. [Generator](../scripts/generate-fixtures.zsh) · [Fixture inputs](../Fixtures)
 
-The decoder tests exercise VideoToolbox and software decoding, check the
-decoded PCM tone onsets against the flashes to within 2 ms, and seek into
-a flash to verify both the picture and the first retained audio sample.
-To check output on a display and speakers, play the clip, pause, seek and
-resume. In a Debug build, set `-TaktSoftwareDecoding YES` in the scheme's
-Run arguments to force software decoding. [Decoder tests](../TaktTests/MediaReaderTests.swift)
+| Fixture                 | What to look for                                                                                                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Orbit.mp4`             | Four seconds of H.264 and mono AAC. The 1440 × 1080 raster displays at 1920 × 1080. A frame counter and two color marks show time and orientation. At 1, 2 and 3 s, a one-frame flash coincides with a 10 ms, 1 kHz tone. |
+| `Peak.mp4`              | HEVC Main 10 with HDR10 mastering-display and content-light metadata. A centered 1888 × 1062 clean aperture and a 90° rotation produce a 1062 × 1888 portrait picture.                                                    |
+| `Transit.mkv`           | 1080p AV1 HLG with mono Opus (440 Hz) and stereo FLAC (880 Hz left, 660 Hz right). The second chapter starts at 2 s, inside the SubRip, PGS and VobSub cues. Both bitmap tracks come from the same PGS cue.               |
+| `Sparse.webm`           | Three 12-bit 4:4:4 AV1 pictures at 0, 1 and 2 s, each with a 40 ms sample duration. Seeking into a gap exercises picture selection and Vorbis preroll.                                                                    |
+| `Seek.mpg`, `Seek.m2ts` | MPEG-1/MP2 program stream and MPEG-2/AC-3 transport stream. Both have reordered pictures and nonzero starts. The program stream includes a DVD subtitle without a declared canvas.                                        |
 
-The playback tests remux the existing tracks with AVFoundation to cover
-audio-only and video-only files, delayed starts, a short AAC tail and a
-longer audio-only ending. They also exercise rapid seeks, replay and
-closing during preroll. Window tests cover playlist edits, automatic advance,
-bookmark relocation and resume positions shared across windows. Two live
-Now Playing sessions exercise primary selection as playback moves between
-windows.
-[Playback tests](../TaktTests/PlaybackTests.swift) · [Window tests](../TaktTests/PlayerWindowTests.swift)
+Reader tests compare decoded flash and tone timestamps within 2 ms on both
+H.264 decode paths. Playback tests remux tracks from the same clip to cover
+audio-only and video-only playback, delayed starts and unequal endings.
+Format tests check PCM timing and channel content across audio track switches,
+10-bit luma reference values and HDR metadata. Subtitle tests measure glyph
+width on portrait and anamorphic pictures and check bitmap placement.
+[Media reader](../TaktTests/MediaReaderTests.swift) · [Playback](../TaktTests/PlaybackTests.swift) · [Formats](../TaktTests/MediaFormatTests.swift) · [Subtitles](../TaktTests/SubtitleTests.swift)
 
-Three UI tests exercise the app through Launch Services and the Open panel.
-The first checks playback controls, the inspector, full screen and the system
-accessibility action and contrast audits. The second checks rotated video,
-recovery from a bad file and keyboard focus across playlist and audio views.
-The third quits and relaunches, then routes commands between two windows.
-The suite runs the Debug app with isolated playback history and US English
-menu labels and spoken times. Only the relaunch reuses existing history.
-[Player journeys](../TaktUITests/PlayerJourneyTests.swift)
+Window tests cover playlist edits, mixed media and subtitle drops, resume,
+bookmark relocation and Now Playing ownership. UI tests exercise the Open
+panel, keyboard focus, accessibility actions and contrast, full screen,
+track selection and commands across windows.
+[Window tests](../TaktTests/PlayerWindowTests.swift) · [Player journeys](../TaktUITests/PlayerJourneyTests.swift)
 
-## Working on playback
+## Manual checks and profiling
 
-The audio preview shows a long title without artwork and runs without a
-decoder. In the app, check the floating controls over bright and dark
-scenes with Increase Contrast and Reduce Transparency. With VoiceOver,
-adjust the scrubber and listen for the new position.
-[Audio preview](../Takt/PlayerView.swift) · [Accessibility Inspector](https://developer.apple.com/documentation/accessibility/accessibility-inspector)
+- **Sync and audio output.** Play, pause and seek in `Orbit.mp4` with speakers.
+  Use `-TaktSoftwareDecoding YES` in the Debug scheme's Run arguments to force
+  software decoding. Switch audio output during playback and listen for sync
+  after the change.
+- **HDR.** Compare the four neutral patches at the top of the encoded raster
+  with QuickTime Player on the same display at the same brightness. Open
+  `Peak.mp4` directly. For HLG on a Mac with AV1 playback, remux the video with
+  `ffmpeg -i Transit.mkv -map 0:v:0 -c copy HLG.mp4`. Compare black, graphics
+  white (the third patch) and the highlight. An opaque white subtitle should
+  match graphics white. [Rendering](rendering.md)
+- **Accessibility.** Use the audio preview to check a long title without
+  artwork. In the app, inspect the controls over bright and dark scenes with
+  Increase Contrast and Reduce Transparency. Adjust the scrubber with VoiceOver
+  and listen for the new position. [Preview](../Takt/PlayerView.swift) · [Accessibility Inspector](https://developer.apple.com/documentation/accessibility/accessibility-inspector)
+- **Performance.** Profile variable frame durations, long keyframe intervals
+  and poorly interleaved tracks. For a slow seek, instrument the interval
+  from the request to the first new picture. Use **Product → Profile** to
+  inspect waiting tasks in **Swift Concurrency** and missed presents in
+  **Metal System Trace**. Use Metal API Validation for resource lifetime
+  issues. Compare queued bytes, dropped frames and time to stop on the same
+  clip before and after a change. [Instruments in Xcode 27](https://developer.apple.com/videos/play/wwdc2026/258/)
 
-Use clips with variable frame durations or a missing final duration to
-exercise frame selection. Long keyframe intervals and poorly interleaved
-tracks exercise seeking and preroll. Use **Product → Profile** to measure
-from the seek request to the first new picture with a signpost interval.
-Inspect waiting tasks in **Swift Concurrency** and missed presents in
-**Metal System Trace**. Use Metal API Validation to investigate resource
-lifetime. Compare queued bytes, dropped frames and time to stop on the
-same clip before tuning.
-[Instruments in Xcode 27](https://developer.apple.com/videos/play/wwdc2026/258/)
+## Bundle and distribution
 
-## Native dependencies and distribution
+`INFOPLIST_FILE` points to `Takt-Info.plist` at the repository root, outside
+Copy Bundle Resources. It declares the media types Takt opens from Finder
+and imports types for Matroska and subtitle files. Xcode merges these
+entries with generated metadata in `Takt.app/Contents/Info.plist`.
+[Document types](../Takt-Info.plist) · [Xcode's Info.plist workflow](https://developer.apple.com/documentation/bundleresources/managing-your-app-s-information-property-list)
 
-Rebuild FFmpeg when its version or configuration changes. The
-[build script](../scripts/build-ffmpeg.sh) verifies the FFmpeg 9.1 archive,
-builds arm64 shared libraries for macOS 27.0 and stages the headers, dylibs and
-LGPL notice in `build/ffmpeg/`, replacing the directory atomically on rebuilds.
-The build enables the local `file` protocol, MOV/MP4 demuxer, H.264 and AAC
-decoders, and VideoToolbox. Networking is disabled. Software video upload
-uses libswscale, and PCM conversion uses libswresample. Swift imports the
-public headers through CFFmpeg. Keep C helpers for macros, callbacks and
-pointer-array arguments that Swift cannot express directly.
+The app target enables App Sandbox, read-only access to user-selected files
+and Hardened Runtime. `Takt.entitlements` adds the app-scoped bookmark
+entitlement. Inspect the signed entitlements with
+`codesign -d --entitlements - Takt.app`. [Entitlements](../Takt/Takt.entitlements) · [App Sandbox](https://developer.apple.com/documentation/xcode/configuring-the-macos-app-sandbox)
 
-Add dav1d for AV1 software decoding and libass 0.17.5 for text subtitles with
-their first playback fixtures. Keep source versions, build options and the
-deployment target in the build script, using the upstream build tools and a
-project-local staging prefix.
-[FFmpeg configuration](https://github.com/FFmpeg/FFmpeg/blob/n9.1/configure) · [libass build options](https://github.com/libass/libass/blob/0.17.5/configure.ac)
+Xcode embeds and signs the dylibs in `Contents/Frameworks` and copies the
+versioned notices to `Contents/Resources/Notices`. The dylibs' `@rpath`
+install names resolve through `@executable_path/../Frameworks`. Update the
+project references when an ABI filename changes. Use **Sign to Run Locally**
+for local testing. For distribution, sign the app and its embedded libraries
+with the same Team ID. [Library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
 
-Xcode embeds and signs the dylibs in `Takt.app/Contents/Frameworks`.
-Their `@rpath` install names resolve through `@executable_path/../Frameworks`.
-Use Debug for standalone testing with **Sign to Run Locally**. For a
-hardened release, sign the app and its embedded libraries with the same
-Team ID. [Library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
-
-Inspect the archived executable and its transitive libraries with `otool -L`
-and verify their signatures with `codesign`. Launch the exported app on a Mac
-without the build prefix and play the fixtures. Ship Takt's MPL 2.0 license
-and the bundled libraries' notices. Provide the FFmpeg source corresponding
-to the shipped binaries and the instructions used to build them.
+Check the archived executable and libraries with `otool -L` and verify
+the exported app with `codesign --verify --deep --strict Takt.app`.
+Launch it on another Apple silicon Mac and play the fixtures. Ship Takt's
+MPL 2.0 license, the libraries' notices, and the corresponding source and
+build instructions for the shipped LGPL libraries. Takt uses the FreeType
+Project for font rendering.
 [Apple bundle layout](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle) · [FFmpeg distribution guidance](https://ffmpeg.org/legal.html)
