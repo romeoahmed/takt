@@ -7,8 +7,8 @@ import CoreMedia
 import CoreVideo
 import Foundation
 
-// The FFmpeg hardware frame pool recycles its entry as soon as its last
-// AVBufferRef is released, independently of Core Video's retain count.
+/// Keeps FFmpeg from recycling the surface while Core Video or Metal is reading it.
+/// The frame pool tracks AVBufferRef ownership separately from pixel buffer retains.
 private final class SurfaceLease: @unchecked Sendable {
   private var reference: UnsafeMutablePointer<AVBufferRef>?
   init(_ buffer: UnsafeMutablePointer<AVBufferRef>) throws {
@@ -22,7 +22,7 @@ struct VideoPicture: Sendable {
   private let lease: SurfaceLease
   let time: CMTime
   var duration: CMTime
-  let hardwareDecoded: Bool
+  let isHardwareDecoded: Bool
   let image: CVReadOnlyPixelBuffer
   let displaySize: CGSize
   // Clip-space position and top-left-origin texture coordinates in strip order.
@@ -42,7 +42,7 @@ struct VideoPicture: Sendable {
     let f = frame.pointee
     self.time = time
     self.duration = duration
-    hardwareDecoded = f.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
+    isHardwareDecoded = f.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
     guard let storage = surface.pointee.data.3, let buffer = surface.pointee.buf.0 else {
       throw PlaybackError("The decoded picture has no pixel buffer.")
     }

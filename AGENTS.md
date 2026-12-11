@@ -30,7 +30,7 @@ For project or template changes, run the matching formatter.
 
 ```sh
 xcrun xcprojformatter --update Takt.xcodeproj
-plutil -convert xml1 Takt.xcodeproj/xcshareddata/IDETemplateMacros.plist
+plutil -convert xml1 Takt-Info.plist Takt.xcodeproj/xcshareddata/IDETemplateMacros.plist
 ```
 
 ## Project conventions

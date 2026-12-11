@@ -14,7 +14,7 @@ static const int64_t TaktNoTimestamp = AV_NOPTS_VALUE;
 static const int TaktEndOfFile = AVERROR_EOF;
 static const int TaktNeedsInput = AVERROR(EAGAIN);
 
-// FFmpeg exposes audio planes as a C array of pointers.
+// Interleaved PCM has one output plane. swr_convert takes an array of plane pointers.
 static inline int taktConvertPCM(SwrContext *context, uint8_t *output, int capacity, const AVFrame *frame) {
     return swr_convert(context, &output, capacity,
                        frame ? (const uint8_t *const *)frame->extended_data : NULL,

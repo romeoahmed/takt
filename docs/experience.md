@@ -1,58 +1,69 @@
 # Mac player design
 
-Each window opens a local file with **⌘O**, fits the picture at its
-display aspect ratio and shows transport controls below it. Audio-only
-files show a waveform symbol. An error leaves **Open File…** available.
+## Window and playlist
 
-## Planned window controls
+Use **Open With → Takt** in Finder, press **⌘O**, or drop files on a window.
+Opening files replaces that window’s playlist. **⇧⌘O** appends files. Select
+a row to play it, drag to reorder, or press Delete to remove it. At the
+natural end of an item, the next starts at zero. The final item offers Replay.
+Use the toolbar or View menu to toggle the sidebar and file inspector.
+**⌃⌘I** toggles the inspector. While the playlist has focus, Up and Down
+select successive items.
+[Sidebar commands](https://developer.apple.com/documentation/swiftui/sidebarcommands) · [Inspector commands](https://developer.apple.com/documentation/swiftui/inspectorcommands)
 
-Accept files dropped onto the window. For audio-only playback, use a compact
-layout with the title, available artwork and timeline. For video, float
-Play/Pause, elapsed time, the scrubber and volume over the picture. Give
-the scrubber the most space. While dragging, show the target time. Seek
-on release and preserve the user's play or pause state.
+Video fits its display aspect ratio in a resizable window. Choose
+**View → Enter Full Screen** for native full screen. With the canvas
+focused, Escape returns to the window. Play/Pause, elapsed time, the
+scrubber and volume float over video in a dark-tinted regular
+Liquid Glass capsule. Volume opens a popover that Escape dismisses.
+Setting the slider to zero mutes playback. Unmute restores the last
+audible level, and raising the slider sets a new one. Audio-only files
+show their title and cover art, or a waveform when artwork is missing.
 
-Reveal controls on pointer movement or keyboard navigation, including in
-full screen. Let them recede during playback when idle. Keep them visible
-while a control has focus or a menu is open. Check that two lines of
-subtitles remain readable with the controls visible.
-
-Use the system player as the interaction reference. Connect SwiftUI buttons,
-sliders and menus to Takt's transport actions. Use SF Symbols and system
-Liquid Glass for controls over video. Where clear glass loses contrast in a
-bright scene, use regular glass or dim the area behind it. Keep the picture
-and subtitles in the video layer. Check legibility and transitions with
-Reduce Transparency, Increase Contrast and Reduce Motion enabled.
+Controls recede after three idle seconds of video playback. Moving the pointer
+or navigating to the controls reveals them. They stay visible while paused,
+scrubbing, using the volume popover, tracking a menu or using VoiceOver.
+Dragging the scrubber previews the target time. Releasing it seeks and keeps
+the current play or pause state. Reduce Motion disables the fade.
 [Playing video](https://developer.apple.com/design/human-interface-guidelines/playing-video) · [Materials](https://developer.apple.com/design/human-interface-guidelines/materials) · [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)
 
-Use the Playback menu for speed, chapters, audio tracks and subtitles. Offer
-the playlist in a leading sidebar and file details in a trailing inspector.
-Both open on request. Keep native window controls and full-screen behavior.
-Inset the transport to follow the window corners. In narrow windows, move
-secondary actions into a menu to preserve room for scrubbing. Route speed
-changes to the synchronizer and volume, mute and time-pitch settings to the
-audio renderer. Switching tracks should preroll at the current position.
+## Keyboard and media controls
 
-## Focus, system controls and resume
+Click the picture or the audio canvas to focus it. **Space** then toggles
+playback and **←/→** seek five seconds. Buttons and sliders keep their
+native keyboard behavior. VoiceOver reads elapsed time and duration in
+words and can adjust the scrubber. The Playback menu offers transport,
+speed, mute and playlist navigation.
+**⌘←/⌘→** seek from anywhere in the focused player window. Speed changes
+the synchronizer rate and the audio renderer handles pitch and volume.
+[Mac player shortcuts](https://developer.apple.com/documentation/avkit/avplayerview)
 
-Space toggles playback when the player has focus. Give transport actions menu
-commands and accessible names. Let focused buttons, sliders and text fields
-keep their normal keyboard behavior. The scrubber exposes its value as spoken
-media time and supports adjustment from the keyboard and VoiceOver. Tabbing
-through the transport should follow the same order as reading it.
-[Mac player shortcuts](https://developer.apple.com/documentation/avkit/avplayerview) · [Modern Mac input and windows](https://developer.apple.com/videos/play/wwdc2026/289/)
+**⌘N** opens another window. Menu commands follow the focused window, and
+**⌘O** opens a window and its Open panel when the last window has closed.
+Each player window publishes a Now Playing session with its title, duration,
+transport commands and timestamped playback state. Starting playback requests
+application-primary status. Focusing another window or advancing a playlist
+leaves that choice intact.
+[Publishing media sessions](https://developer.apple.com/documentation/nowplaying/publishing-media-sessions)
 
-Route menu commands to the focused window. **File → Open File…** should
-also work after the last window closes. Publish each window's session
-through Now Playing. When the user starts playback, call
-`requestToBecomeApplicationPrimary()` on that media session. Moving focus
-to a paused window should leave media keys controlling the playing session.
-[Publishing media sessions](https://developer.apple.com/documentation/NowPlaying/publishing-media-sessions)
+## Resume
 
-Save the resume time with a read-only security-scoped bookmark. On relaunch,
-resolve the bookmark, renew it if stale and open the file paused at the saved
-time. If access fails, offer **Locate File…** to reconnect it.
+Takt saves the position on pause and seek, and when a playing file is
+replaced or its window closes. Quitting saves active playback. Windows
+share one position per file. Closing a paused window preserves a newer
+position saved by another window.
+Reopening a file with a saved position restores it paused. Returning to
+the beginning or reaching the end clears that position. Restored windows
+recover their playlists. A fresh launch without restored windows reopens
+the last file paused.
+
+Each file has a read-only security-scoped bookmark. If the file moves, Takt
+uses the resolved location and attempts to renew the bookmark.
+**Locate File…** reconnects a missing item and preserves its saved position.
 [Sandbox file access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
+
+When track and subtitle selection arrive, put them in the Playback menu and
+check that two lines of subtitles remain legible above the visible controls.
 
 ## App icon direction
 

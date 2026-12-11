@@ -8,7 +8,7 @@ import Testing
 @testable import Takt
 
 @MainActor
-final class TransportTests {
+final class PlaybackTests {
   private func movie() throws -> URL {
     try #require(Bundle(for: Self.self).url(forResource: "Sync", withExtension: "mp4"))
   }
@@ -19,33 +19,57 @@ final class TransportTests {
       if let failure = player.failure { throw PlaybackError(failure) }
       guard ContinuousClock.now < deadline else {
         throw PlaybackError(
-          "Timed out at \(player.position.seconds) s (rate \(player.clock.rate)).")
+          "Timed out at \(player.position.seconds) s (rate \(player.synchronizer.rate)).")
       }
       try await Task.sleep(for: .milliseconds(10))
     }
   }
 
+  @Test func muteRestoresAudibleVolume() {
+    var volume = PlaybackVolume()
+    volume.level = 0.4
+    volume.isMuted.toggle()
+    #expect(volume.level == 0)
+    volume.isMuted.toggle()
+    #expect(volume.level == 0.4)
+
+    volume.level = 0
+    #expect(volume.isMuted)
+    volume.isMuted.toggle()
+    #expect(volume.level == 0.4)
+    volume.isMuted = true
+    volume.level = 0.2
+    #expect(!volume.isMuted && volume.level == 0.2)
+  }
+
+  @Test func unknownMediaTimeHasDisplayAndSpokenLabels() {
+    for seconds in [Double.nan, .infinity, -.infinity] {
+      #expect(mediaTimeLabel(seconds) == "—")
+      #expect(spokenMediaTime(seconds) == String(localized: "Unknown"))
+    }
+  }
+
   @Test(arguments: [true, false])
-  func pausedSeekResumeAndReplay(hardware: Bool) async throws {
+  func pausedSeekResumeAndReplay(useHardware: Bool) async throws {
     let player = Playback()
     defer { player.close() }
-    await player.open(try movie(), hardware: hardware)
+    await player.open(try movie(), allowingHardwareDecoding: useHardware)
     try await wait(for: player) { player.position.seconds > 0.1 }
-    player.toggle()
+    player.togglePlayPause()
     let target = CMTime(value: 3, timescale: 1)
     player.seek(to: CMTime(value: 1, timescale: 1))
     player.seek(to: target)
     try await wait(for: player) { player.picture?.time == target }
     #expect(player.picture?.image.accessUnsafeRawPlaneBytes { $0[0].bytes[10] > 210 } == true)
-    #expect(!player.playing && player.clock.rate == 0 && player.position == target)
-    player.toggle()
-    try await wait(for: player) { player.finished }
+    #expect(!player.isPlaying && player.synchronizer.rate == 0 && player.position == target)
+    player.togglePlayPause()
+    try await wait(for: player) { player.isFinished }
     #expect(player.position.seconds == 4 && player.picture?.time.seconds == 3.96)
     player.seek(to: player.duration)
-    try await wait(for: player) { player.finished && player.picture?.time.seconds == 3.96 }
-    player.toggle()
+    try await wait(for: player) { player.isFinished && player.picture?.time.seconds == 3.96 }
+    player.togglePlayPause()
     try await wait(for: player) {
-      player.playing && player.position.seconds > 0 && player.position.seconds < 1
+      player.isPlaying && player.position.seconds > 0 && player.position.seconds < 1
     }
   }
 
@@ -55,6 +79,7 @@ final class TransportTests {
     await session?.open(try movie())
     session?.seek(to: CMTime(value: 2, timescale: 1))
     session?.close()
+    #expect(session?.info == nil && session?.isPlaying == false)
     session = nil
     let deadline = ContinuousClock.now + .seconds(2)
     while released != nil && ContinuousClock.now < deadline {
@@ -97,30 +122,30 @@ final class TransportTests {
     let player = Playback()
     defer { player.close() }
     await player.open(url)
-    try await wait(for: player) { player.clock.rate > 0 }
+    try await wait(for: player) { player.synchronizer.rate > 0 }
     #expect(player.info?.hasAudio == (audio != nil))
     #expect(player.info?.hasVideo == (video != nil))
     if video?.lowerBound == 1 {
       #expect(player.picture == nil)
-      player.toggle()
+      player.togglePlayPause()
       player.seek(to: CMTime(value: 3, timescale: 2))
       try await wait(for: player) { player.picture != nil }
       player.seek(to: .zero)
       #expect(player.picture != nil)
       try await wait(for: player) { player.picture == nil }
-      player.toggle()
+      player.togglePlayPause()
     }
     let end = max(audio?.upperBound ?? 0, video?.upperBound ?? 0)
     let target = CMTime(seconds: end - 0.25, preferredTimescale: 48_000)
     player.seek(to: target)
-    try await wait(for: player) { player.finished }
+    try await wait(for: player) { player.isFinished }
     #expect(abs(player.position.seconds - end) < 0.025)
     #expect((player.picture != nil) == holdsLastPicture)
     if let video, end > video.upperBound && holdsLastPicture {
       let last = try #require(player.picture)
       #expect(player.position > last.time + last.duration)
       player.seek(to: player.duration)
-      try await wait(for: player) { player.finished }
+      try await wait(for: player) { player.isFinished }
       #expect(player.picture?.time == last.time)
     }
   }

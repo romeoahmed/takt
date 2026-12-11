@@ -5,6 +5,20 @@ supplies the macOS 27.2 SDK and Swift 6.4 compiler. The IDE, `xcodebuild`
 and Apple's Xcode MCP tools use the same native project.
 [Build and test](../AGENTS.md#build-and-test) · [Xcode tools for agents](https://developer.apple.com/documentation/xcode/giving-external-agents-access-to-xcode)
 
+## Bundle metadata and signing
+
+`INFOPLIST_FILE` points to `Takt-Info.plist` at the repository root. It
+declares Takt as an alternate viewer for MPEG-4 video, QuickTime movies
+and MPEG-4 audio. Xcode merges those entries with the target’s generated
+metadata in `Takt.app/Contents/Info.plist`. Keep the source plist outside
+Copy Bundle Resources. [Document types](../Takt-Info.plist) · [Xcode’s Info.plist workflow](https://developer.apple.com/documentation/bundleresources/managing-your-app-s-information-property-list)
+
+`Takt.entitlements` supplies the app-scoped bookmark entitlement at
+signing. Target settings also enable App Sandbox, read-only access to
+user-selected files and Hardened Runtime. Inspect the signed entitlements
+with `codesign -d --entitlements - Takt.app`.
+[Entitlements](../Takt/Takt.entitlements) · [App Sandbox](https://developer.apple.com/documentation/xcode/configuring-the-macos-app-sandbox)
+
 ## Playback fixtures and tests
 
 | Fixture                                   | What to look for                                                                                                                                                                                                            |
@@ -16,23 +30,34 @@ The decoder tests exercise VideoToolbox and software decoding, check the
 decoded PCM tone onsets against the flashes to within 2 ms, and seek into
 a flash to verify both the picture and the first retained audio sample.
 To check output on a display and speakers, play the clip, pause, seek and
-resume. Set `-TaktSoftwareDecoding YES` in the scheme's Run arguments
-to force the software path. [Decoder tests](../TaktTests/TaktTests.swift)
+resume. In a Debug build, set `-TaktSoftwareDecoding YES` in the scheme's
+Run arguments to force software decoding. [Decoder tests](../TaktTests/MediaReaderTests.swift)
 
-The transport tests remux the existing tracks with AVFoundation to cover
+The playback tests remux the existing tracks with AVFoundation to cover
 audio-only and video-only files, delayed starts, a short AAC tail and a
 longer audio-only ending. They also exercise rapid seeks, replay and
-closing during preroll. The UI test uses the system Open panel and software
-decoding to check paused scrubbing, displayed colors, rotation and recovery
-after a bad file. [Transport tests](../TaktTests/TransportTests.swift) · [UI test](../TaktUITests/TaktUITests.swift)
+closing during preroll. Window tests cover playlist edits, automatic advance,
+bookmark relocation and resume positions shared across windows. Two live
+Now Playing sessions exercise primary selection as playback moves between
+windows.
+[Playback tests](../TaktTests/PlaybackTests.swift) · [Window tests](../TaktTests/PlayerWindowTests.swift)
+
+Three UI tests exercise the app through Launch Services and the Open panel.
+The first checks playback controls, the inspector, full screen and the system
+accessibility action and contrast audits. The second checks rotated video,
+recovery from a bad file and keyboard focus across playlist and audio views.
+The third quits and relaunches, then routes commands between two windows.
+The suite runs the Debug app with isolated playback history and US English
+menu labels and spoken times. Only the relaunch reuses existing history.
+[Player journeys](../TaktUITests/PlayerJourneyTests.swift)
 
 ## Working on playback
 
-Use SwiftUI previews for layout changes, including long titles and missing
-artwork. Pass display values into the controls so the canvas can resize
-them without opening a decoder. Test keyboard focus across windows and
-scrubber adjustments with VoiceOver as those controls are added.
-[Previews in Xcode](https://developer.apple.com/documentation/swiftui/previews-in-xcode) · [Accessibility Inspector](https://developer.apple.com/documentation/accessibility/accessibility-inspector)
+The audio preview shows a long title without artwork and runs without a
+decoder. In the app, check the floating controls over bright and dark
+scenes with Increase Contrast and Reduce Transparency. With VoiceOver,
+adjust the scrubber and listen for the new position.
+[Audio preview](../Takt/PlayerView.swift) · [Accessibility Inspector](https://developer.apple.com/documentation/accessibility/accessibility-inspector)
 
 Use clips with variable frame durations or a missing final duration to
 exercise frame selection. Long keyframe intervals and poorly interleaved

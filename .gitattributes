@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+*.mov binary
+*.mp4 binary

@@ -11,7 +11,8 @@ to the selected file. Each FFmpeg input holds that security scope until
 it closes.
 [Sandbox file access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
 
-A reader actor on a serial dispatch queue owns the FFmpeg contexts. For
+A reader actor on a serial dispatch queue owns the FFmpeg contexts.
+Each track uses the decoder returned by `av_find_best_stream`. For
 indexed local MP4 and QuickTime files, audio and video use independent
 demux cursors. Each discards the other streams and pulls packets only when
 its decoder needs input. The second file handle and index let audio
@@ -81,5 +82,6 @@ picture at the video end. Replay starts at zero.
 
 **Close or replace.** Stop the clock, cancel producers and remove time
 observers. Once outstanding reads finish, close the inputs and release
-their sandbox access. A replacement file gets its own session and Metal
-view. An in-flight draw retains its resources until GPU completion.
+their sandbox access. Each file gets a new playback clock and reader.
+Replacing video also replaces its Metal view. An in-flight draw retains
+its resources until GPU completion.

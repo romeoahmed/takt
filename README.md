@@ -7,8 +7,11 @@ later. It plays local MP4 and QuickTime files with 8-bit SDR H.264 (4:2:0)
 video, AAC audio, or both. H.264 uses VideoToolbox when available and
 falls back to software decoding.
 
-Open a file with **⌘O**, press **Space** to pause or resume, and drag the
-timeline to seek. Try the [four-second test movie](TaktTests/Sync.mp4).
+Drop files onto a window or open them with **⌘O**. With the player canvas
+focused, press **Space** to play or pause and **←/→** to seek five seconds.
+Each window has its own playlist. Reopening an unfinished file restores
+your position. Try the
+[four-second test movie](TaktTests/Sync.mp4).
 
 To build from source, use Xcode 27.2 with the Metal Toolchain installed.
 Run `./scripts/build-ffmpeg.sh` from the repository root, then open

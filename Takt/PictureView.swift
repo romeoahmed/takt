@@ -20,7 +20,7 @@ struct PictureView: NSViewRepresentable {
 
   func updateNSView(_ view: VideoDisplay, context: Context) {
     // Observe picture changes only while paused so a completed seek wakes the display link.
-    if !playback.playing { _ = playback.picture }
+    if !playback.isPlaying { _ = playback.picture }
     view.wake()
   }
 
@@ -33,8 +33,8 @@ final class VideoDisplay: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
   private var link: CAMetalDisplayLink?
   private var renderer: PictureRenderer?
   private weak var playback: Playback?
-  private var lastTime: CMTime?
-  private var resize = true
+  private var lastPresentedTime: CMTime?
+  private var needsRedraw = true
 
   func connect(_ playback: Playback) throws {
     self.playback = playback
@@ -59,7 +59,7 @@ final class VideoDisplay: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
     let size = convertToBacking(bounds).size
     if size.width > 0 && size.height > 0 && size != surface.drawableSize {
       surface.drawableSize = size
-      resize = true
+      needsRedraw = true
       wake()
     }
   }
@@ -70,13 +70,14 @@ final class VideoDisplay: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
   }
 
   func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-    guard let playback, let renderer, !renderer.drawing else { return }
+    guard let playback, let renderer, !renderer.isDrawing else { return }
     let host = CMTime(
       seconds: update.targetPresentationTimestamp, preferredTimescale: 1_000_000_000)
     playback.selectPicture(
-      at: CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: playback.clock.timebase))
+      at: CMSyncConvertTime(
+        host, from: CMClockGetHostTimeClock(), to: playback.synchronizer.timebase))
     let picture = playback.picture
-    if resize || picture?.time != lastTime {
+    if needsRedraw || picture?.time != lastPresentedTime {
       do {
         let colorSpace = picture?.image.colorSpace ?? CGColorSpace(name: CGColorSpace.itur_709)
         if surface.colorspace != colorSpace {
@@ -86,11 +87,11 @@ final class VideoDisplay: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
         try renderer.draw(picture, on: update.drawable, layer: surface) { [weak playback] message in
           playback?.fail(PlaybackError(message))
         }
-        resize = false
-        lastTime = picture?.time
+        needsRedraw = false
+        lastPresentedTime = picture?.time
       } catch { playback.fail(error) }
     }
-    link.isPaused = !playback.playing
+    link.isPaused = !playback.isPlaying
   }
 }
 
@@ -100,7 +101,7 @@ private final class PictureRenderer {
   private let queue: any MTL4CommandQueue
   private let allocator: any MTL4CommandAllocator
   private let command: any MTL4CommandBuffer
-  private(set) var drawing = false
+  private(set) var isDrawing = false
   private let pipeline: any MTLRenderPipelineState
   private let arguments: any MTL4ArgumentTable
   private let resources: any MTLResidencySet
@@ -149,17 +150,18 @@ private final class PictureRenderer {
   private static func makePlanes(image: CVReadOnlyPixelBuffer, device: any MTLDevice) throws
     -> [any MTLTexture]
   {
-    let sizes = image.planeProperties.map(\.size)
-    guard sizes.count == 2 else { throw PlaybackError("Expected luma and chroma planes.") }
+    let planes = image.planeProperties
+    guard planes.count == 2 else { throw PlaybackError("Expected luma and chroma planes.") }
     var textures: [any MTLTexture] = []
     try image.withUnsafeBackingIOSurfaceIfPresent { surface in
-      for (index, size) in sizes.enumerated() {
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
+      for (index, plane) in planes.enumerated() {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
           pixelFormat: index == 0 ? .r8Unorm : .rg8Unorm,
-          width: size.width, height: size.height, mipmapped: false)
-        desc.storageMode = .shared
-        desc.usage = .shaderRead
-        guard let texture = device.makeTexture(descriptor: desc, iosurface: surface, plane: index)
+          width: plane.size.width, height: plane.size.height, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .shaderRead
+        guard
+          let texture = device.makeTexture(descriptor: descriptor, iosurface: surface, plane: index)
         else {
           throw PlaybackError("Could not read a video texture.")
         }
@@ -213,14 +215,14 @@ private final class PictureRenderer {
     }
     encoder.endEncoding()
     command.endCommandBuffer()
-    drawing = true
+    isDrawing = true
     let options = MTL4CommitOptions()
-    // The pixel buffer and resident allocations must survive GPU completion.
+    // The GPU still uses the frame-pool lease, plane textures and allocator until this callback.
     options.addFeedbackHandler { [self, picture] feedback in
       withExtendedLifetime(picture) {}
       let message = feedback.error?.localizedDescription
       Task { @MainActor in
-        drawing = false
+        isDrawing = false
         if let message { onFailure(message) }
       }
     }

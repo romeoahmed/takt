@@ -7,7 +7,7 @@ import Testing
 
 @testable import Takt
 
-final class TaktTests {
+final class MediaReaderTests {
   private func fixture(_ name: String = "Sync.mp4") throws -> URL {
     try #require(Bundle(for: Self.self).url(forResource: name, withExtension: nil))
   }
@@ -20,15 +20,15 @@ final class TaktTests {
   }
 
   @Test(arguments: [true, false])
-  func playsAndSeeksInSync(hardware: Bool) async throws {
+  func decodesAndSeeksInSync(useHardware: Bool) async throws {
     let reader = MediaReader()
-    let info = try await reader.open(fixture(), hardware: hardware)
+    let info = try await reader.open(fixture(), allowingHardwareDecoding: useHardware)
     #expect(info.hasAudio && info.hasVideo && info.duration.seconds == 4)
     var flashes = [CMTime]()
     var videoEnd = CMTime.zero
     var frames = 0
-    while let frame = try await reader.nextVideo() {
-      #expect(frame.hardwareDecoded == hardware)
+    while let frame = try await reader.nextPicture() {
+      #expect(frame.isHardwareDecoded == useHardware)
       #expect(frame.displaySize == CGSize(width: 320, height: 180))
       #expect(frame.time == videoEnd)
       if isFlash(frame) { flashes.append(frame.time) }
@@ -40,7 +40,7 @@ final class TaktTests {
     #expect(videoEnd == info.duration)
     var audioEnd = CMTime.zero
     var peaks = [CMTime]()
-    while let sample = try await reader.nextAudio() {
+    while let sample = try await reader.nextAudioBuffer() {
       #expect(sample.presentationTimeStamp == audioEnd)
       audioEnd = sample.presentationTimeStamp + sample.duration
       let offset =
@@ -59,9 +59,9 @@ final class TaktTests {
     for second in [3, 1, 2] {
       let target = CMTime(value: Int64(second * 48_000 + 23), timescale: 48_000)
       try await reader.seek(to: target)
-      let frame = try #require(try await reader.nextVideo())
+      let frame = try #require(try await reader.nextPicture())
       #expect(isFlash(frame) && frame.time <= target && frame.time + frame.duration > target)
-      let pcm = try #require(try await reader.nextAudio())
+      let pcm = try #require(try await reader.nextAudioBuffer())
       #expect(pcm.presentationTimeStamp == target)
       #expect(
         pcm.content.withContiguousStorageIfAvailable {
@@ -71,11 +71,11 @@ final class TaktTests {
   }
 
   @Test(arguments: [true, false])
-  func appliesCleanApertureBeforeTrackRotation(hardware: Bool) async throws {
+  func appliesCleanApertureBeforeTrackRotation(useHardware: Bool) async throws {
     let reader = MediaReader()
-    let info = try await reader.open(fixture("Aperture.mov"), hardware: hardware)
+    let info = try await reader.open(fixture("Aperture.mov"), allowingHardwareDecoding: useHardware)
     #expect(!info.hasAudio)
-    let picture = try #require(try await reader.nextVideo())
+    let picture = try #require(try await reader.nextPicture())
     #expect(picture.displaySize == CGSize(width: 144, height: 256))
     let topLeft = picture.vertices.topLeft
     #expect(topLeft.x == -1 && topLeft.y == -1)

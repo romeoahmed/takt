@@ -3,75 +3,130 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import AVFoundation
+import NowPlaying
 import Observation
+
+struct PlaybackError: LocalizedError {
+  let errorDescription: String?
+  init(_ message: String) { errorDescription = message }
+}
+
+struct PlaybackVolume {
+  private var audibleLevel: Float = 1
+  var isMuted = false
+
+  var level: Float {
+    get { isMuted ? 0 : audibleLevel }
+    set {
+      isMuted = newValue == 0
+      if !isMuted { audibleLevel = newValue }
+    }
+  }
+}
 
 @Observable @MainActor
 final class Playback {
   let id = UUID()
-  let clock = AVSampleBufferRenderSynchronizer()
+  let synchronizer = AVSampleBufferRenderSynchronizer()
   private let reader = MediaReader()
-  private var closed = false
+  private var isClosed = false
+  private var audioRenderer: AVSampleBufferAudioRenderer?
+  var volume = PlaybackVolume() { didSet { audioRenderer?.volume = volume.level } }
+  static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
+  var speed: Float = 1 {
+    didSet {
+      if synchronizer.rate != 0 { synchronizer.rate = speed }
+      if info != nil { updateSnapshot() }
+    }
+  }
+  private(set) var snapshot: MediaPlaybackSnapshot?
+  var onFinish: ((_ wasPlaying: Bool) -> Void)?
   private var receiver: AVSampleBufferAudioRenderer.Receiver?
-  private var work: Task<Void, Never>?
-  private var periodic: Any?
-  private var boundary: Any?
-  private var capacity: AsyncStream<Void>.Continuation?
-  @ObservationIgnored private var pictures: [VideoPicture] = []
-  private var videoReady = false
-  private var audioDrained = false
+  private var decodeTask: Task<Void, Never>?
+  private var progressObserver: Any?
+  private var endObserver: Any?
+  private var videoQueueSpace: AsyncStream<Void>.Continuation?
+  @ObservationIgnored private var queuedPictures: [VideoPicture] = []
+  private var isVideoReady = false
+  private var isAudioDrained = false
   private var audioEnd: CMTime?
   private var videoEnd: CMTime?
   private(set) var displaySize = CGSize(width: 16, height: 9)
   private(set) var picture: VideoPicture?
-  private(set) var info: MovieInfo?
+  private(set) var info: MediaInfo?
   private(set) var duration = CMTime.zero
   private(set) var position = CMTime.zero
-  private(set) var playing = true
-  private(set) var finished = false
+  private(set) var isPlaying = true
+  private(set) var isFinished = false
   private(set) var failure: String?
 
-  func open(_ url: URL, hardware: Bool = true) async {
+  private static var allowsHardwareDecoding: Bool {
+    #if DEBUG
+      !UserDefaults.standard.bool(forKey: "TaktSoftwareDecoding")
+    #else
+      true
+    #endif
+  }
+
+  func open(
+    _ url: URL, allowingHardwareDecoding allowHardware: Bool = Playback.allowsHardwareDecoding,
+    from seconds: Double = 0, autoplay: Bool = true
+  )
+    async
+  {
     do {
-      let info = try await reader.open(url, hardware: hardware)
+      let info = try await reader.open(url, allowingHardwareDecoding: allowHardware)
       try Task.checkCancellation()
-      guard !closed else { return }
+      guard !isClosed else { return }
       self.info = info
       duration = info.duration
       if info.hasAudio {
-        receiver = clock.sampleBufferReceiver(adding: AVSampleBufferAudioRenderer())
+        let renderer = AVSampleBufferAudioRenderer()
+        renderer.volume = volume.level
+        receiver = synchronizer.sampleBufferReceiver(adding: renderer)
+        audioRenderer = renderer
       }
-      clock.delaysRateChangeUntilHasSufficientMediaData = false
-      periodic = clock.addPeriodicTimeObserver(
+      synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
+      progressObserver = synchronizer.addPeriodicTimeObserver(
         forInterval: CMTime(value: 1, timescale: 10), queue: .main
       ) { [weak self] _ in
         MainActor.assumeIsolated {
-          guard let self, self.clock.rate != 0 else { return }
-          let now = self.clock.currentTime()
+          guard let self, self.synchronizer.rate != 0 else { return }
+          let now = self.synchronizer.currentTime()
+          if self.endObserver != nil && now >= self.duration {
+            self.finish(at: self.duration)
+            return
+          }
           self.position = now
-          // Keep the bounded queue moving even when the window is occluded.
+          // An occluded window may receive no display-link callbacks to free queue space.
           self.selectPicture(at: now)
         }
       }
-      preroll(at: .zero, seeking: false)
+      isPlaying = autoplay
+      let start =
+        seconds > 0 && seconds < duration.seconds
+        ? CMTime(seconds: seconds, preferredTimescale: 1_000_000) : .zero
+      preroll(at: start, seeking: start > .zero)
     } catch {
-      if !Task.isCancelled && !closed { fail(error) }
+      if !Task.isCancelled && !isClosed { fail(error) }
     }
   }
 
-  func toggle() {
-    if finished {
-      playing = true
+  func togglePlayPause() {
+    if isFinished {
+      isPlaying = true
       seek(to: .zero)
       return
     }
-    playing.toggle()
-    if playing {
-      updateTransport()
+    isPlaying.toggle()
+    if isPlaying {
+      startWhenReady()
     } else {
-      clock.rate = 0
-      position = clock.currentTime()
+      synchronizer.rate = 0
+      position = synchronizer.currentTime()
       selectPicture(at: position)
     }
+    updateSnapshot()
   }
 
   func seek(to time: CMTime) {
@@ -79,112 +134,134 @@ final class Playback {
   }
 
   private func interrupt() {
-    clock.rate = 0
-    work?.cancel()
+    synchronizer.rate = 0
+    decodeTask?.cancel()
     receiver?.flush()
-    capacity?.finish()
-    capacity = nil
-    if let boundary {
-      clock.removeTimeObserver(boundary)
-      self.boundary = nil
+    videoQueueSpace?.finish()
+    videoQueueSpace = nil
+    if let endObserver {
+      synchronizer.removeTimeObserver(endObserver)
+      self.endObserver = nil
     }
   }
 
   func close() {
-    closed = true
+    isClosed = true
+    isPlaying = false
+    info = nil
+    onFinish = nil
+    snapshot = nil
     interrupt()
-    let pending = work
-    work = nil
+    let pending = decodeTask
+    decodeTask = nil
     Task { [reader] in
       await pending?.value
       await reader.close()
     }
-    if let periodic {
-      clock.removeTimeObserver(periodic)
-      self.periodic = nil
+    if let progressObserver {
+      synchronizer.removeTimeObserver(progressObserver)
+      self.progressObserver = nil
     }
-    pictures.removeAll()
+    queuedPictures.removeAll()
     picture = nil
   }
 
   func fail(_ error: Error) {
     close()
-    playing = false
     failure = error.localizedDescription
   }
 
   private func preroll(at target: CMTime, seeking: Bool) {
     guard let info else { return }
-    let previous = work
+    let previous = decodeTask
     interrupt()
-    pictures.removeAll()
-    finished = false
+    queuedPictures.removeAll()
+    isFinished = false
     position = target
-    clock.setRate(0, time: target)
-    videoReady = !info.hasVideo
+    synchronizer.setRate(0, time: target)
+    updateSnapshot()
+    isVideoReady = !info.hasVideo
     audioEnd = info.hasAudio ? nil : .zero
-    audioDrained = !info.hasAudio
+    isAudioDrained = !info.hasAudio
     videoEnd = info.hasVideo ? nil : .zero
-    let (slots, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    capacity = wake
-    work = Task {
+    let (availableSlots, signalSpace) = AsyncStream<Void>.makeStream(
+      bufferingPolicy: .bufferingNewest(1))
+    videoQueueSpace = signalSpace
+    decodeTask = Task {
+      // A seek reuses both decoders after the previous producers have stopped.
       await previous?.value
       do {
         try Task.checkCancellation()
         if seeking { try await reader.seek(to: target) }
-        try await withThrowingTaskGroup(of: Void.self) { group in
+        try await withThrowingDiscardingTaskGroup { group in
           group.addTask { try await self.feedAudio() }
-          group.addTask { try await self.feedVideo(slots, from: target) }
-          while try await group.next() != nil {}
+          group.addTask { try await self.feedVideo(availableSlots, from: target) }
         }
       } catch {
-        if !Task.isCancelled && !closed { fail(error) }
+        if !Task.isCancelled && !isClosed { fail(error) }
       }
     }
   }
 
-  private func updateTransport() {
-    guard audioEnd != nil && videoReady && !finished && clock.rate == 0 else { return }
+  private func startWhenReady() {
+    guard audioEnd != nil && isVideoReady && !isFinished && synchronizer.rate == 0 else { return }
     selectPicture(at: position)
-    if playing { clock.rate = 1 }
+    if isPlaying {
+      synchronizer.rate = speed
+      updateSnapshot()
+    }
   }
 
-  private func feedVideo(_ slots: AsyncStream<Void>, from target: CMTime) async throws {
+  private func updateSnapshot() {
+    let state: MediaPlaybackSnapshot.PlaybackState
+    if isFinished {
+      state = .stopped
+    } else if !isPlaying {
+      state = .paused
+    } else {
+      state = synchronizer.rate == 0 ? .buffering : .playing(rate: synchronizer.rate)
+    }
+    snapshot = MediaPlaybackSnapshot(
+      state: state, defaultPlaybackRate: speed,
+      elapsedTime: synchronizer.currentTime().seconds, timestamp: .now)
+  }
+
+  private func feedVideo(_ availableSlots: AsyncStream<Void>, from target: CMTime) async throws {
     guard info?.hasVideo == true else { return }
-    var iterator = slots.makeAsyncIterator()
+    var iterator = availableSlots.makeAsyncIterator()
     var end = CMTime.zero
     while true {
-      if pictures.count >= 4 {
+      if queuedPictures.count >= 4 {
         guard await iterator.next() != nil else { return }
         try Task.checkCancellation()
         continue
       }
-      guard let next = try await reader.nextVideo() else { break }
+      guard let next = try await reader.nextPicture() else { break }
       try Task.checkCancellation()
-      pictures.append(next)
+      queuedPictures.append(next)
       let frameEnd = next.time + next.duration
       end = max(end, frameEnd)
-      if !videoReady && (next.time >= target || frameEnd > target) {
+      if !isVideoReady && (next.time >= target || frameEnd > target) {
         if next.time > target { picture = nil }
-        videoReady = true
-        updateTransport()
+        isVideoReady = true
+        startWhenReady()
       }
     }
     try Task.checkCancellation()
-    if !videoReady && pictures.isEmpty { picture = nil }
-    videoReady = true
+    if !isVideoReady && queuedPictures.isEmpty { picture = nil }
+    isVideoReady = true
     videoEnd = end
-    updateTransport()
-    finishWhenDrained()
+    startWhenReady()
+    scheduleEndIfDrained()
   }
 
   func selectPicture(at time: CMTime) {
-    guard videoReady, let audioEnd else { return }
+    guard isVideoReady, let audioEnd else { return }
     var due: VideoPicture?
-    while let next = pictures.first, next.time <= time {
-      due = pictures.removeFirst()
+    while let next = queuedPictures.first, next.time <= time {
+      due = queuedPictures.removeFirst()
     }
-    if due != nil { capacity?.yield() }
+    if due != nil { videoQueueSpace?.yield() }
     if let videoEnd, let padding = info?.audioFrameDuration,
       time >= videoEnd && audioEnd - videoEnd > padding
     {
@@ -197,7 +274,7 @@ final class Playback {
 
   private func feedAudio() async throws {
     guard let receiver else { return }
-    while let sample = try await reader.nextAudio() {
+    while let sample = try await reader.nextAudioBuffer() {
       try Task.checkCancellation()
       let result = try await receiver.enqueue(CMReadySampleBuffer(sample))
       try Task.checkCancellation()
@@ -208,27 +285,28 @@ final class Playback {
           if case .wasFlushedAutomatically(let time) = reason, time.isNumeric { return time }
           return nil
         }.first
-        seek(to: time ?? clock.currentTime())
+        seek(to: time ?? synchronizer.currentTime())
         return
       case .cancelledDueToFlush: return
       case .cancelledDueToError(let error): throw error
       @unknown default: throw PlaybackError("Audio output stopped.")
       }
       audioEnd = max(audioEnd ?? .zero, sample.presentationTimeStamp + sample.duration)
-      updateTransport()
+      startWhenReady()
     }
-    // A seek at EOF can trim every PCM sample, including the final packet.
+    // At EOF, seeking may trim all PCM. The decoder still knows where the audio ended.
     let decodedEnd = await reader.decodedAudioEnd
     try Task.checkCancellation()
     audioEnd = audioEnd ?? decodedEnd
-    audioDrained = true
-    updateTransport()
-    finishWhenDrained()
+    isAudioDrained = true
+    startWhenReady()
+    scheduleEndIfDrained()
     for await event in receiver.renderingEventsAfterFinishedEnqueuing {
       try Task.checkCancellation()
       switch event {
-      case .wasFlushedAutomatically(let time): seek(to: time.isNumeric ? time : clock.currentTime())
-      case .outputConfigurationChanged: seek(to: clock.currentTime())
+      case .wasFlushedAutomatically(let time):
+        seek(to: time.isNumeric ? time : synchronizer.currentTime())
+      case .outputConfigurationChanged: seek(to: synchronizer.currentTime())
       case .failed(let error): throw error
       @unknown default: break
       }
@@ -236,11 +314,12 @@ final class Playback {
     }
   }
 
-  private func finishWhenDrained() {
-    guard audioDrained, let audioEnd, let videoEnd else { return }
+  private func scheduleEndIfDrained() {
+    guard isAudioDrained, let audioEnd, let videoEnd else { return }
     let end = max(audioEnd, videoEnd)
     duration = end
-    boundary = clock.addBoundaryTimeObserver(forTimes: [NSValue(time: end)], queue: .main) {
+    endObserver = synchronizer.addBoundaryTimeObserver(forTimes: [NSValue(time: end)], queue: .main)
+    {
       [weak self] in
       MainActor.assumeIsolated { self?.finish(at: end) }
     }
@@ -248,14 +327,17 @@ final class Playback {
   }
 
   private func finish(at end: CMTime) {
-    guard audioDrained, videoEnd != nil, duration == end, clock.currentTime() >= end else {
+    guard endObserver != nil, duration == end, synchronizer.currentTime() >= end else {
       return
     }
     selectPicture(at: end)
     interrupt()
-    clock.setRate(0, time: end)
+    synchronizer.setRate(0, time: end)
     position = end
-    playing = false
-    finished = true
+    let wasPlaying = isPlaying
+    isPlaying = false
+    isFinished = true
+    updateSnapshot()
+    onFinish?(wasPlaying)
   }
 }

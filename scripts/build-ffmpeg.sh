@@ -21,8 +21,9 @@ if [ ! -f "$cache/$archive" ]; then
   curl --fail --location --retry 2 "https://ffmpeg.org/releases/$archive" -o "$stage/$archive"
   (cd "$stage" && echo "$digest  $archive" | shasum -a 256 --check)
   mv "$stage/$archive" "$cache/$archive"
+else
+  (cd "$cache" && echo "$digest  $archive" | shasum -a 256 --check)
 fi
-(cd "$cache" && echo "$digest  $archive" | shasum -a 256 --check)
 tar -xf "$cache/$archive" -C "$work"
 cd "$work/ffmpeg-$version"
 
