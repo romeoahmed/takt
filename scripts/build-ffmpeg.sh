@@ -34,8 +34,8 @@ export SDKROOT MACOSX_DEPLOYMENT_TARGET=27.0
   --arch=arm64 --extra-cflags="-arch arm64" --extra-ldflags="-arch arm64" \
   --enable-shared --disable-static --disable-programs --disable-doc \
   --disable-autodetect --disable-everything --disable-network \
-  --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
-  --enable-protocol=file --enable-demuxer=mov --enable-parser=h264 --enable-decoder=h264 \
+  --disable-avdevice --disable-avfilter \
+  --enable-protocol=file --enable-demuxer=mov --enable-parser=h264 --enable-decoder=h264,aac \
   --enable-videotoolbox --enable-hwaccel=h264_videotoolbox
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 make install
@@ -43,7 +43,7 @@ make install
 mkdir "$stage/lib"
 cp -R "$work/install/include" "$stage/"
 # Xcode embeds and signs real files under their install names.
-for lib in avformat.63 avcodec.63 avutil.61; do
+for lib in avformat.63 avcodec.63 avutil.61 swscale.10 swresample.7; do
   cp -L "$work/install/lib/lib$lib.dylib" "$stage/lib/"
 done
 cp COPYING.LGPLv2.1 "$stage/FFmpeg-LGPL-2.1.txt"

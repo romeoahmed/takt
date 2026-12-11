@@ -2,14 +2,17 @@
 
 _Every frame in time._
 
-Takt is a local media player in development for macOS. Open an 8-bit SDR
-H.264 (4:2:0) movie in MP4 or QuickTime format with **File → Open File…** (⌘O) to
-see its first frame. Synchronized audio and video playback is the next milestone.
+Takt is a native media player for Apple silicon Macs running macOS 27.0 or
+later. It plays local MP4 and QuickTime files with 8-bit SDR H.264 (4:2:0)
+video, AAC audio, or both. H.264 uses VideoToolbox when available and
+falls back to software decoding.
 
-On an Apple silicon Mac running macOS 27.0 or later, use Xcode 27.2 with
-the Metal Toolchain installed. From the repository root, run
-`./scripts/build-ffmpeg.sh` once. Open `Takt.xcodeproj`, select **Takt**
-and choose **Product → Run**. Try the [four-second test movie](TaktTests/Sync.mp4).
+Open a file with **⌘O**, press **Space** to pause or resume, and drag the
+timeline to seek. Try the [four-second test movie](TaktTests/Sync.mp4).
+
+To build from source, use Xcode 27.2 with the Metal Toolchain installed.
+Run `./scripts/build-ffmpeg.sh` from the repository root, then open
+`Takt.xcodeproj`, select the **Takt** scheme and choose **Product → Run**.
 
 [Mac player and icon design](docs/experience.md) · [Playback](docs/playback.md) · [Video and subtitles](docs/rendering.md) · [Development](docs/development.md)
 

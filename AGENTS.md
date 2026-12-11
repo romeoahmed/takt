@@ -1,9 +1,9 @@
 # Working on Takt
 
-Use the native `Takt.xcodeproj` with Xcode 27.2 and Swift 6 language mode.
-The deployment target is macOS 27.0 on arm64. The app uses SwiftUI with
-Approachable Concurrency and nonisolated default actor isolation. Run the
-commands below from the repository root on an Apple silicon Mac.
+Use the native `Takt.xcodeproj` with Xcode 27.2. The SwiftUI app targets
+macOS 27.0 on arm64 and uses Swift 6 language mode, Approachable Concurrency
+and nonisolated default actor isolation. Run commands from the repository
+root on an Apple silicon Mac.
 
 ## Build and test
 
@@ -18,11 +18,17 @@ xcodebuild -project Takt.xcodeproj -scheme Takt -destination 'platform=macOS,arc
 
 ## Formatting
 
-Choose the command for the file type you changed. The Swift command formats
-all app and test sources.
+Use Xcode's toolchain defaults for Swift. Format app and test sources
+and run strict lint after Swift changes. [Project configuration](.swift-format)
 
 ```sh
-xcrun swift format --in-place --recursive Takt TaktTests TaktUITests
+xcrun swift-format format --in-place --recursive Takt TaktTests TaktUITests
+xcrun swift-format lint --strict --recursive Takt TaktTests TaktUITests
+```
+
+For project or template changes, run the matching formatter.
+
+```sh
 xcrun xcprojformatter --update Takt.xcodeproj
 plutil -convert xml1 Takt.xcodeproj/xcshareddata/IDETemplateMacros.plist
 ```

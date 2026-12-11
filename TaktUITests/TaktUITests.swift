@@ -7,10 +7,6 @@ import XCTest
 
 @MainActor
 final class TaktUITests: XCTestCase {
-  func testLaunchPerformance() {
-    measure(metrics: [XCTApplicationLaunchMetric()]) { XCUIApplication().launch() }
-  }
-
   func testOpenReplaceAndCloseMovie() throws {
     continueAfterFailure = false
     let files = FileManager.default
@@ -30,27 +26,52 @@ final class TaktUITests: XCTestCase {
     try Data("Invalid movie".utf8).write(to: invalid)
 
     let app = XCUIApplication()
+    app.launchArguments = ["-TaktSoftwareDecoding", "YES"]
     app.launch()
     XCTAssertTrue(app.buttons["Open File…"].waitForExistence(timeout: 5))
+    var firstOpen = true
     func choose(_ url: URL) {
       app.typeKey("o", modifierFlags: .command)
       XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 5))
-      app.typeKey("g", modifierFlags: [.command, .shift])
-      app.typeText(url.path)
-      app.typeKey(.return, modifierFlags: [])
-      let open = app.sheets.buttons["OKButton"].firstMatch
-      XCTAssertTrue(open.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-      open.click()
+      app.typeKey("2", modifierFlags: .command)  // List view.
+      if firstOpen {
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let path = app.textFields["PathTextField"]
+        XCTAssertTrue(path.waitForExistence(timeout: 5))
+        path.typeKey("a", modifierFlags: .command)
+        for key in directory.path { app.typeKey(String(key), modifierFlags: []) }
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(path.waitForNonExistence(timeout: 5))
+        firstOpen = false
+      }
+      let names = [url.lastPathComponent, url.deletingPathExtension().lastPathComponent]
+      let file = app.sheets.textFields.matching(NSPredicate(format: "value IN %@", names))
+        .firstMatch
+      XCTAssertTrue(file.waitForExistence(timeout: 5))
+      file.doubleClick()
     }
     choose(movie)
     let picture = app.descendants(matching: .any)["videoPicture"].firstMatch
     XCTAssertTrue(picture.waitForExistence(timeout: 10))
     XCTAssertEqual(picture.frame.width / picture.frame.height, 16.0 / 9.0, accuracy: 0.02)
+    let replay = app.buttons["Replay"]
+    XCTAssertTrue(replay.waitForExistence(timeout: 8))
+    replay.click()
+    app.typeKey(.space, modifierFlags: [])
+    XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 3))
+    let slider = app.sliders["playbackPosition"]
+    let knob = slider.valueIndicators.firstMatch.coordinate(
+      withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    knob.click(
+      forDuration: 0.1,
+      thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.66, dy: 0.5)))
+    XCTAssertEqual(app.staticTexts["elapsedTime"].value as? String, "0:02")
+    XCTAssertTrue(app.buttons["Play"].exists)
     let shot = picture.screenshot()
     try assertColorBars(
       in: shot, redAt: CGPoint(x: 0.08, y: 0.25), cyanAt: CGPoint(x: 0.94, y: 0.25))
     let image = XCTAttachment(screenshot: shot)
-    image.name = "First H.264 frame"
+    image.name = "Paused H.264 picture after seeking"
     image.lifetime = .keepAlways
     add(image)
 
@@ -90,5 +111,4 @@ final class TaktUITests: XCTestCase {
     XCTAssertGreaterThan(red.redComponent - red.blueComponent, 0.3)
     XCTAssertGreaterThan(cyan.greenComponent - cyan.redComponent, 0.3)
   }
-
 }

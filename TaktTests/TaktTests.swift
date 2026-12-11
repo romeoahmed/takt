@@ -2,40 +2,92 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import CoreVideo
-import Foundation
+import AVFoundation
 import Testing
 
 @testable import Takt
 
 final class TaktTests {
-  @Test func readsAnamorphicFirstPicture() async throws {
-    let url = try #require(Bundle(for: Self.self).url(forResource: "Sync", withExtension: "mp4"))
-    let picture = try await FirstPicture.read(from: url)
-    #expect(picture.displaySize == CGSize(width: 320, height: 180))
-    #expect(picture.image.planeCount == 2)
-    // The decoder and input are already closed when these bytes are read.
-    let hasContrast = picture.image.accessUnsafeRawPlaneBytes { planes in
-      let luma = planes[0].bytes
-      return (luma.min() ?? 255) < 64 && (luma.max() ?? 0) > 180
-    }
-    #expect(hasContrast)
+  private func fixture(_ name: String = "Sync.mp4") throws -> URL {
+    try #require(Bundle(for: Self.self).url(forResource: name, withExtension: nil))
   }
 
-  @Test func appliesCleanApertureBeforeTrackRotation() async throws {
-    let url = try #require(
-      Bundle(for: Self.self).url(forResource: "Aperture", withExtension: "mov"))
-    let picture = try await FirstPicture.read(from: url)
+  private func isFlash(_ picture: VideoPicture) -> Bool {
+    picture.image.accessUnsafeRawPlaneBytes { planes in
+      // The leftmost bar is red except during the one-frame white flash.
+      planes[0].bytes[10] > 210
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func playsAndSeeksInSync(hardware: Bool) async throws {
+    let reader = MediaReader()
+    let info = try await reader.open(fixture(), hardware: hardware)
+    #expect(info.hasAudio && info.hasVideo && info.duration.seconds == 4)
+    var flashes = [CMTime]()
+    var videoEnd = CMTime.zero
+    var frames = 0
+    while let frame = try await reader.nextVideo() {
+      #expect(frame.hardwareDecoded == hardware)
+      #expect(frame.displaySize == CGSize(width: 320, height: 180))
+      #expect(frame.time == videoEnd)
+      if isFlash(frame) { flashes.append(frame.time) }
+      videoEnd = frame.time + frame.duration
+      frames += 1
+    }
+    #expect(frames == 100)
+    #expect(flashes.map(\.seconds) == [1, 2, 3])
+    #expect(videoEnd == info.duration)
+    var audioEnd = CMTime.zero
+    var peaks = [CMTime]()
+    while let sample = try await reader.nextAudio() {
+      #expect(sample.presentationTimeStamp == audioEnd)
+      audioEnd = sample.presentationTimeStamp + sample.duration
+      let offset =
+        sample.content.withContiguousStorageIfAvailable {
+          $0.bindMemory(to: Float.self).firstIndex { abs($0) > 0.025 }
+        } ?? nil
+      if let offset {
+        let time = sample.presentationTimeStamp + CMTime(value: Int64(offset), timescale: 48_000)
+        if peaks.last.map({ time.seconds - $0.seconds > 0.1 }) ?? true { peaks.append(time) }
+      }
+    }
+    #expect(audioEnd == videoEnd)
+    #expect(peaks.count == flashes.count)
+    for (tone, flash) in zip(peaks, flashes) { #expect(abs((tone - flash).seconds) < 0.002) }
+
+    for second in [3, 1, 2] {
+      let target = CMTime(value: Int64(second * 48_000 + 23), timescale: 48_000)
+      try await reader.seek(to: target)
+      let frame = try #require(try await reader.nextVideo())
+      #expect(isFlash(frame) && frame.time <= target && frame.time + frame.duration > target)
+      let pcm = try #require(try await reader.nextAudio())
+      #expect(pcm.presentationTimeStamp == target)
+      #expect(
+        pcm.content.withContiguousStorageIfAvailable {
+          $0.bindMemory(to: Float.self).contains { abs($0) > 0.025 }
+        } == true)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func appliesCleanApertureBeforeTrackRotation(hardware: Bool) async throws {
+    let reader = MediaReader()
+    let info = try await reader.open(fixture("Aperture.mov"), hardware: hardware)
+    #expect(!info.hasAudio)
+    let picture = try #require(try await reader.nextVideo())
     #expect(picture.displaySize == CGSize(width: 144, height: 256))
     let topLeft = picture.vertices.topLeft
     #expect(topLeft.x == -1 && topLeft.y == -1)
-    #expect(abs(topLeft.z - 0.1) < 0.001 && abs(topLeft.w - 0.1) < 0.001)
+    #expect(abs(topLeft.z * Float(picture.image.size.width) - 24) < 0.001)
+    #expect(abs(topLeft.w * Float(picture.image.size.height) - 18) < 0.001)
   }
 
   @Test func rejectsInvalidMovie() async throws {
     let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".mp4")
     try Data("Not a movie".utf8).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
-    await #expect(throws: PictureError.self) { try await FirstPicture.read(from: url) }
+    let reader = MediaReader()
+    await #expect(throws: PlaybackError.self) { try await reader.open(url) }
   }
 }

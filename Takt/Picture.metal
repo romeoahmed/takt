@@ -19,8 +19,15 @@ vertex Vertex pictureVertex(uint index [[vertex_id]], constant PictureParameters
 fragment float4 pictureFragment(Vertex v [[stage_in]], constant PictureParameters &p [[buffer(0)]],
                                 texture2d<float> luma [[texture(0)]], texture2d<float> chroma [[texture(1)]]) {
     constexpr sampler linearSampler(filter::linear, address::clamp_to_edge);
-    float y = (luma.sample(linearSampler, v.uv).r - p.range.x) * p.range.y;
-    float2 cbcr = (chroma.sample(linearSampler, v.uv + p.chromaOffset).rg - p.range.z) * p.range.w;
+    // Clamp filter footprints to the clean aperture, including on padded software surfaces.
+    float2 first = p.vertices[0].zw;
+    float2 last = p.vertices[3].zw;
+    float2 yInset = 0.5 / float2(luma.get_width(), luma.get_height());
+    float2 cInset = min(0.5 / float2(chroma.get_width(), chroma.get_height()), (last - first) * 0.5);
+    float2 yUV = clamp(v.uv, first + yInset, last - yInset);
+    float2 cUV = clamp(v.uv + p.chromaOffset, first + cInset, last - cInset);
+    float y = (luma.sample(linearSampler, yUV).r - p.range.x) * p.range.y;
+    float2 cbcr = (chroma.sample(linearSampler, cUV).rg - p.range.z) * p.range.w;
     float r = y + 2 * (1 - p.lumaCoefficients.x) * cbcr.y;
     float b = y + 2 * (1 - p.lumaCoefficients.y) * cbcr.x;
     float g = (y - p.lumaCoefficients.x * r - p.lumaCoefficients.y * b) / (1 - p.lumaCoefficients.x - p.lumaCoefficients.y);

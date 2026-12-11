@@ -60,6 +60,18 @@
             "Takt/frameworks",
             { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
           ],
+        }, {
+          "path": "lib/libswscale.10.dylib",
+          "target-membership": [
+            "Takt/frameworks",
+            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+          ],
+        }, {
+          "path": "lib/libswresample.7.dylib",
+          "target-membership": [
+            "Takt/frameworks",
+            { "build-phase": "Takt/copy/Embed FFmpeg", "code-sign-on-copy": true },
+          ],
         },
         { "path": "FFmpeg-LGPL-2.1.txt", "target-membership": [ "Takt/resources" ] },
       ],

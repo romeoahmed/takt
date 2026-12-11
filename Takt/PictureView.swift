@@ -2,85 +2,134 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import AVFoundation
+import AppKit
 import CoreVideo
-import MetalKit
+import Metal
+import QuartzCore
 import SwiftUI
 
 struct PictureView: NSViewRepresentable {
-  let renderer: PictureRenderer
+  let playback: Playback
 
-  func makeNSView(context: Context) -> MTKView {
-    let view = MTKView(frame: .zero, device: renderer.device)
-    view.colorPixelFormat = .bgra8Unorm
-    view.colorspace = renderer.picture.image.colorSpace ?? CGColorSpace(name: CGColorSpace.itur_709)
-    view.clearColor = MTLClearColorMake(0, 0, 0, 1)
-    view.isPaused = true
-    view.enableSetNeedsDisplay = true
-    view.delegate = renderer
+  func makeNSView(context: Context) -> VideoDisplay {
+    let view = VideoDisplay()
+    do { try view.connect(playback) } catch { Task { playback.fail(error) } }
     return view
   }
 
-  func updateNSView(_ view: MTKView, context: Context) {}
+  func updateNSView(_ view: VideoDisplay, context: Context) {
+    // Observe picture changes only while paused so a completed seek wakes the display link.
+    if !playback.playing { _ = playback.picture }
+    view.wake()
+  }
+
+  static func dismantleNSView(_ view: VideoDisplay, coordinator: ()) { view.stop() }
 }
 
 @MainActor
-final class PictureRenderer: NSObject, MTKViewDelegate {
-  let picture: FirstPicture
+final class VideoDisplay: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
+  private let surface = CAMetalLayer()
+  private var link: CAMetalDisplayLink?
+  private var renderer: PictureRenderer?
+  private weak var playback: Playback?
+  private var lastTime: CMTime?
+  private var resize = true
+
+  func connect(_ playback: Playback) throws {
+    self.playback = playback
+    let renderer = try PictureRenderer()
+    self.renderer = renderer
+    surface.device = renderer.device
+    surface.pixelFormat = .bgra8Unorm
+    surface.colorspace = CGColorSpace(name: CGColorSpace.itur_709)
+    layer = surface
+    wantsLayer = true
+    let link = CAMetalDisplayLink(metalLayer: surface)
+    self.link = link
+    link.delegate = self
+    link.add(to: .main, forMode: .common)
+  }
+
+  func wake() { link?.isPaused = false }
+  func stop() { link?.invalidate() }
+
+  override func layout() {
+    super.layout()
+    let size = convertToBacking(bounds).size
+    if size.width > 0 && size.height > 0 && size != surface.drawableSize {
+      surface.drawableSize = size
+      resize = true
+      wake()
+    }
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    needsLayout = true
+  }
+
+  func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+    guard let playback, let renderer, !renderer.drawing else { return }
+    let host = CMTime(
+      seconds: update.targetPresentationTimestamp, preferredTimescale: 1_000_000_000)
+    playback.selectPicture(
+      at: CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: playback.clock.timebase))
+    let picture = playback.picture
+    if resize || picture?.time != lastTime {
+      do {
+        let colorSpace = picture?.image.colorSpace ?? CGColorSpace(name: CGColorSpace.itur_709)
+        if surface.colorspace != colorSpace {
+          surface.colorspace = colorSpace
+          return  // The next display-link drawable inherits the new color space.
+        }
+        try renderer.draw(picture, on: update.drawable, layer: surface) { [weak playback] message in
+          playback?.fail(PlaybackError(message))
+        }
+        resize = false
+        lastTime = picture?.time
+      } catch { playback.fail(error) }
+    }
+    link.isPaused = !playback.playing
+  }
+}
+
+@MainActor
+private final class PictureRenderer {
   let device: any MTLDevice
   private let queue: any MTL4CommandQueue
   private let allocator: any MTL4CommandAllocator
   private let command: any MTL4CommandBuffer
-  private var drawing = false
-  private var needsRedraw = false
+  private(set) var drawing = false
   private let pipeline: any MTLRenderPipelineState
   private let arguments: any MTL4ArgumentTable
   private let resources: any MTLResidencySet
-  private let planes: [any MTLTexture]
   private let parameters: any MTLBuffer
-  private let onFailure: @MainActor (String) -> Void
+  private var planes: [any MTLTexture] = []
 
-  init(_ picture: FirstPicture, onFailure: @escaping @MainActor (String) -> Void) throws {
+  init() throws {
     guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeMTL4CommandQueue(),
-      let allocator = device.makeCommandAllocator(), let command = device.makeCommandBuffer()
-    else { throw PictureError("Could not start the Metal display.") }
+      let allocator = device.makeCommandAllocator(), let command = device.makeCommandBuffer(),
+      let buffer = device.makeBuffer(
+        length: MemoryLayout<PictureParameters>.stride, options: .storageModeShared)
+    else { throw PlaybackError("Could not start the Metal display.") }
     self.device = device
+    self.queue = queue
     self.allocator = allocator
     self.command = command
-    self.queue = queue
-    self.picture = picture
-    self.onFailure = onFailure
-    pipeline = try Self.makePipeline(device: device)
-    planes = try Self.makePlanes(image: picture.image, device: device)
-
-    let full =
-      picture.image.pixelFormatType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-    let range: SIMD4<Float> =
-      full ? [0, 1, 128 / 255, 1] : [16 / 255, 255 / 219, 128 / 255, 255 / 224]
-    var values = PictureParameters(
-      vertices: picture.vertices, range: range,
-      lumaCoefficients: picture.lumaCoefficients, chromaOffset: picture.chromaOffset)
-    guard
-      let buffer = device.makeBuffer(
-        bytes: &values, length: MemoryLayout<PictureParameters>.stride, options: .storageModeShared)
-    else { throw PictureError("Could not allocate the picture parameters.") }
     parameters = buffer
+    pipeline = try Self.makePipeline(device: device)
     let table = MTL4ArgumentTableDescriptor()
     table.maxBufferBindCount = 1
     table.maxTextureBindCount = 2
     arguments = try device.makeArgumentTable(descriptor: table)
     arguments.setAddress(buffer.gpuAddress, index: 0)
     resources = try device.makeResidencySet(descriptor: MTLResidencySetDescriptor())
-    resources.addAllocation(buffer)
-    for (index, plane) in planes.enumerated() {
-      arguments.setTexture(plane.gpuResourceID, index: index)
-      resources.addAllocation(plane)
-    }
-    resources.commit()
   }
 
   private static func makePipeline(device: any MTLDevice) throws -> any MTLRenderPipelineState {
     guard let library = device.makeDefaultLibrary() else {
-      throw PictureError("Could not load the video shaders.")
+      throw PlaybackError("Could not load the video shaders.")
     }
     func function(_ name: String) -> MTL4LibraryFunctionDescriptor {
       let descriptor = MTL4LibraryFunctionDescriptor()
@@ -101,7 +150,7 @@ final class PictureRenderer: NSObject, MTKViewDelegate {
     -> [any MTLTexture]
   {
     let sizes = image.planeProperties.map(\.size)
-    guard sizes.count == 2 else { throw PictureError("Expected luma and chroma planes.") }
+    guard sizes.count == 2 else { throw PlaybackError("Expected luma and chroma planes.") }
     var textures: [any MTLTexture] = []
     try image.withUnsafeBackingIOSurfaceIfPresent { surface in
       for (index, size) in sizes.enumerated() {
@@ -112,56 +161,67 @@ final class PictureRenderer: NSObject, MTKViewDelegate {
         desc.usage = .shaderRead
         guard let texture = device.makeTexture(descriptor: desc, iosurface: surface, plane: index)
         else {
-          throw PictureError("Could not read a video texture.")
+          throw PlaybackError("Could not read a video texture.")
         }
         textures.append(texture)
       }
     }
     guard !textures.isEmpty
-    else { throw PictureError("The video frame has no displayable pixel surface.") }
+    else { throw PlaybackError("The video frame has no displayable pixel surface.") }
     return textures
   }
 
-  func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-    view.needsDisplay = true
-  }
-
-  func draw(in view: MTKView) {
-    if drawing {
-      needsRedraw = true
-      return
+  func draw(
+    _ picture: VideoPicture?, on drawable: any CAMetalDrawable, layer: CAMetalLayer,
+    onFailure: @escaping @MainActor (String) -> Void
+  ) throws {
+    resources.removeAllAllocations()
+    planes = try picture.map { try Self.makePlanes(image: $0.image, device: device) } ?? []
+    if let picture {
+      let full =
+        picture.image.pixelFormatType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+      let range: SIMD4<Float> =
+        full ? [0, 1, 128 / 255, 1] : [16 / 255, 255 / 219, 128 / 255, 255 / 224]
+      let values = PictureParameters(
+        vertices: picture.vertices, range: range,
+        lumaCoefficients: picture.lumaCoefficients, chromaOffset: picture.chromaOffset)
+      parameters.contents().storeBytes(of: values, as: PictureParameters.self)
+      resources.addAllocation(parameters)
+      for (index, plane) in planes.enumerated() {
+        arguments.setTexture(plane.gpuResourceID, index: index)
+        resources.addAllocation(plane)
+      }
     }
-    guard let layer = view.layer as? CAMetalLayer, let pass = view.currentMTL4RenderPassDescriptor,
-      let drawable = view.currentDrawable
-    else { return }
+    resources.commit()
+    let pass = MTL4RenderPassDescriptor()
+    pass.colorAttachments[0].texture = drawable.texture
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].storeAction = .store
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
     allocator.reset()
     command.beginCommandBuffer(allocator: allocator)
     command.useResidencySet(resources)
     command.useResidencySet(layer.residencySet)
     guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else {
       command.endCommandBuffer()
-      onFailure("Could not draw the video frame.")
-      return
+      throw PlaybackError("Could not draw the video frame.")
     }
-    encoder.setRenderPipelineState(pipeline)
-    encoder.setArgumentTable(arguments, stages: [.vertex, .fragment])
-    encoder.drawPrimitives(primitiveType: .triangleStrip, vertexStart: 0, vertexCount: 4)
+    if picture != nil {
+      encoder.setRenderPipelineState(pipeline)
+      encoder.setArgumentTable(arguments, stages: [.vertex, .fragment])
+      encoder.drawPrimitives(primitiveType: .triangleStrip, vertexStart: 0, vertexCount: 4)
+    }
     encoder.endEncoding()
     command.endCommandBuffer()
-
     drawing = true
     let options = MTL4CommitOptions()
-    // Retain the picture, textures and allocator until the GPU finishes this submission.
-    options.addFeedbackHandler { [self, weak view] feedback in
+    // The pixel buffer and resident allocations must survive GPU completion.
+    options.addFeedbackHandler { [self, picture] feedback in
+      withExtendedLifetime(picture) {}
       let message = feedback.error?.localizedDescription
       Task { @MainActor in
         drawing = false
-        if let message {
-          onFailure(message)
-        } else if needsRedraw {
-          needsRedraw = false
-          view?.needsDisplay = true
-        }
+        if let message { onFailure(message) }
       }
     }
     queue.waitForDrawable(drawable)
