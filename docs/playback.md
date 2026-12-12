@@ -55,13 +55,16 @@ an occluded window receives no display updates.
 
 ## Audio and the playback clock
 
-libswresample converts audio to interleaved Float32 PCM at the source
-sample rate. The converter preserves native speaker layouts that match
-Core Audio's bitmap order and otherwise outputs mono or stereo. Each
-`CMReadySampleBuffer` carries immutable PCM bytes, a sample count per
-channel and the first sample's presentation time. Only buffers crossing
-a seek target or the track end need trimming. Both cut points round up
-to the next sample boundary.
+[PCMConverter](../Takt/Playback/PCMConverter.swift) uses libswresample to
+produce interleaved Float32 PCM at the source sample rate. It preserves
+native speaker layouts that match Core Audio's bitmap order and otherwise
+outputs mono or stereo.
+
+The converter writes directly into a [Core Media block buffer](https://developer.apple.com/documentation/coremedia/cmmutabledatablockbuffer).
+It passes the filled range to `CMReadySampleBuffer` as read-only storage,
+along with the sample count per channel and the first sample's presentation
+time. A seek target or a declared track end can trim the range. Both cut
+points round up to the next sample boundary.
 
 The `AVSampleBufferRenderSynchronizer` timebase drives the picture and
 progress display. It follows the audio renderer's clock when attached
@@ -92,22 +95,27 @@ corresponding adjustment.
 ## Timeline navigation
 
 The slider and horizontal trackpad gesture share a temporary position.
-Scrubbing stops the clock and preserves play intent. Releasing commits
-one seek. Cancelling resumes from the original position. Preview
-decoding and Core Image rendering run on utility queues. The independent
-video cursor uses the same hardware selection and software fallback as
-playback. It closes after ten idle seconds or when the file closes.
+Scrubbing freezes the clock at the last accepted position. Releasing
+commits one seek. Cancelling keeps the original position. Both respect
+play or pause commands received during the drag.
+
+[VideoPreview](../Takt/Rendering/VideoPreview.swift) decodes and scales
+images on one serial utility queue. It opens its own [video cursor](../Takt/Playback/VideoCursor.swift)
+on demand and releases it after ten idle seconds or when the file closes.
+Playback and previews use the same decoder selection and fallback rules.
 
 The preview cache keeps up to 16 MiB of scaled pixel data and evicts
-the least recently used images first. Each cached picture covers the
-interval up to its successor, including gaps in sparse video. The last
-picture also covers the endpoint when its interval ends with the media.
+the least recently used images first. It indexes each image by its actual
+presentation interval. A picture covers the gap up to its successor.
+At EOF, the last sample covers the endpoint if it ends with the media.
+It never inherits the preceding gap when it has its own duration.
 
 On a miss, the reader checks FFmpeg's keyframe index to decide whether
 to decode forward or seek. The fast pass considers up to three pictures
-plus lookahead after locating a decodable frame. After 100 ms without
-another request, the reader refines an approximate result to the covering
-picture. A new request cancels obsolete work.
+plus lookahead after locating a decodable frame. If a seek lands on a
+previously scaled approximation, the cache supplies that image again.
+After 100 ms without another request, the reader refines the approximation
+to the picture covering the target. A new request cancels obsolete work.
 [FFmpeg index lookup](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavformat/avformat.h#L3058-L3074)
 
 Stepping pauses playback and seeks to a neighboring presentation timestamp.

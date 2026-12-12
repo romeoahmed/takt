@@ -155,7 +155,7 @@
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
-        "SWIFT_OBJC_BRIDGING_HEADER": "Takt/VideoShaderTypes.h",
+        "SWIFT_OBJC_BRIDGING_HEADER": "Takt/Rendering/VideoShaderTypes.h",
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "6.0",
       },

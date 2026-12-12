@@ -1,0 +1,643 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ Mb/s" : {
+      "comment" : "Bit rate in megabits per second"
+    },
+    "%@ fps" : {
+      "comment" : "Video frame rate in frames per second"
+    },
+    "%@ kHz" : {
+      "comment" : "Audio sample rate in kilohertz"
+    },
+    "%@ kb/s" : {
+      "comment" : "Bit rate in kilobits per second"
+    },
+    "%@ ms" : {
+      "comment" : "Time in milliseconds for track delays and playback statistics"
+    },
+    "%@ s" : {
+      "comment" : "Signed time offset in seconds"
+    },
+    "%@ · %@" : {
+      "comment" : "Cumulative skip and new playback position",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "%d-bit" : {
+      "comment" : "Bits per channel or sample"
+    },
+    "%u ch · %@ Hz" : {
+      "comment" : "PCM channel count and sample rate",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$u ch · %2$@ Hz"
+          }
+        }
+      }
+    },
+    "A · %@" : {
+      "comment" : "Timecode at the start of an A–B loop"
+    },
+    "Actual Size" : {
+
+    },
+    "Add Files to Playlist…" : {
+
+    },
+    "Album" : {
+
+    },
+    "Artist" : {
+
+    },
+    "Audio" : {
+
+    },
+    "Audio %@" : {
+      "comment" : "Audio followed by the signed delay, including its unit"
+    },
+    "Audio Delay" : {
+
+    },
+    "Audio Description" : {
+
+    },
+    "Audio Track" : {
+
+    },
+    "Audio and Subtitles" : {
+
+    },
+    "Audio output stopped." : {
+
+    },
+    "A–B Repeat" : {
+
+    },
+    "B · %@" : {
+      "comment" : "Timecode at the end of an A–B loop"
+    },
+    "Back 5 Seconds" : {
+
+    },
+    "Bit Depth" : {
+
+    },
+    "Bit Rate" : {
+
+    },
+    "Bitmap" : {
+      "comment" : "Image-based subtitles"
+    },
+    "Bottom" : {
+      "comment" : "Chroma sample position"
+    },
+    "Bottom Left" : {
+      "comment" : "Chroma sample position"
+    },
+    "Cancel" : {
+
+    },
+    "Canvas" : {
+      "comment" : "Pixel dimensions of the bitmap subtitle canvas"
+    },
+    "Center" : {
+      "comment" : "Chroma sample position"
+    },
+    "Channel Layout" : {
+
+    },
+    "Chapter %lld" : {
+      "comment" : "Fallback name for an untitled chapter"
+    },
+    "Chapters" : {
+
+    },
+    "Choose Another Subtitle File…" : {
+
+    },
+    "Choose File Again…" : {
+
+    },
+    "Choose a local media file." : {
+
+    },
+    "Chroma" : {
+
+    },
+    "Chroma Location" : {
+
+    },
+    "Clean Aperture" : {
+
+    },
+    "Clear Loop" : {
+
+    },
+    "Clear Recent" : {
+
+    },
+    "Codec" : {
+
+    },
+    "Color & Dynamic Range" : {
+
+    },
+    "Commentary" : {
+
+    },
+    "Container" : {
+
+    },
+    "Copy Current Frame" : {
+
+    },
+    "Copy Current Frame with Subtitles" : {
+
+    },
+    "Copy Details" : {
+
+    },
+    "Copy Time" : {
+
+    },
+    "Could not load the subtitle track." : {
+
+    },
+    "Couldn’t Load Subtitles" : {
+
+    },
+    "Couldn’t Open File" : {
+
+    },
+    "Count" : {
+
+    },
+    "Data Rate" : {
+
+    },
+    "Decoder" : {
+
+    },
+    "Display Headroom" : {
+      "comment" : "Current peak display brightness relative to SDR white"
+    },
+    "Display Size" : {
+
+    },
+    "Drop audio or video files here" : {
+
+    },
+    "Dropped" : {
+      "comment" : "Submitted frames that never reached the display"
+    },
+    "Duration" : {
+
+    },
+    "Dynamic Range" : {
+
+    },
+    "Earlier by %lld ms" : {
+      "comment" : "Advance audio or subtitles by this many milliseconds"
+    },
+    "Embedded" : {
+
+    },
+    "Embedded Fonts" : {
+
+    },
+    "Encoded Size" : {
+
+    },
+    "Enter Borderless Full Screen" : {
+
+    },
+    "Enter Full Screen" : {
+
+    },
+    "Enter a time like 1:23 or skip ahead with +15." : {
+
+    },
+    "Every frame in time." : {
+      "comment" : "Takt’s tagline. It refers to precise playback timing."
+    },
+    "Exit Borderless Full Screen" : {
+
+    },
+    "Exit Full Screen" : {
+
+    },
+    "External" : {
+
+    },
+    "File" : {
+
+    },
+    "File Details" : {
+
+    },
+    "Fill" : {
+      "comment" : "Crop the video to cover the window"
+    },
+    "Fit" : {
+      "comment" : "Scale the whole video to fit the window"
+    },
+    "Fit Window to Video" : {
+
+    },
+    "Float on Top" : {
+
+    },
+    "Forced" : {
+
+    },
+    "Format" : {
+
+    },
+    "Forward 5 Seconds" : {
+
+    },
+    "Frame Age" : {
+      "comment" : "Playback clock minus frame timestamp at presentation"
+    },
+    "Frame Copied" : {
+
+    },
+    "Full" : {
+      "comment" : "Full-range video signal"
+    },
+    "GPU" : {
+      "comment" : "GPU time for the latest completed frame"
+    },
+    "Go" : {
+      "comment" : "Seek to the entered playback time"
+    },
+    "Go to %@" : {
+      "comment" : "Seek to the time under the pointer on the timeline"
+    },
+    "Go to Time" : {
+
+    },
+    "Go to Time…" : {
+
+    },
+    "Hide File Details" : {
+
+    },
+    "Hide Playback Info" : {
+
+    },
+    "High Quality" : {
+
+    },
+    "Later by %lld ms" : {
+      "comment" : "Delay audio or subtitles by this many milliseconds"
+    },
+    "Left" : {
+      "comment" : "Chroma sample position"
+    },
+    "Level" : {
+
+    },
+    "Limited" : {
+      "comment" : "Limited-range video signal"
+    },
+    "Locate File…" : {
+
+    },
+    "Location" : {
+
+    },
+    "Mastering Display" : {
+
+    },
+    "Matrix" : {
+
+    },
+    "MaxCLL" : {
+      "comment" : "Maximum content light level. Keep the abbreviation MaxCLL in English."
+    },
+    "MaxFALL" : {
+      "comment" : "Maximum frame-average light level. Keep the abbreviation MaxFALL in English."
+    },
+    "Media player" : {
+
+    },
+    "MetalFX Upscaling" : {
+      "comment" : "Video enlargement mode. Keep MetalFX in English."
+    },
+    "Missing File" : {
+
+    },
+    "Mono" : {
+
+    },
+    "More" : {
+
+    },
+    "Mute" : {
+
+    },
+    "Muted" : {
+
+    },
+    "Name" : {
+
+    },
+    "Next Frame" : {
+
+    },
+    "Next Item" : {
+
+    },
+    "No File Selected" : {
+
+    },
+    "OK" : {
+
+    },
+    "Off" : {
+      "comment" : "No subtitle track selected"
+    },
+    "Open Another File…" : {
+
+    },
+    "Open File…" : {
+
+    },
+    "Open Recent" : {
+
+    },
+    "Open Subtitle File…" : {
+
+    },
+    "Open a video before adding subtitles." : {
+
+    },
+    "Open files in this window" : {
+
+    },
+    "Open in New Window" : {
+
+    },
+    "Opening file…" : {
+
+    },
+    "Original" : {
+      "comment" : "Standard video scaling while comparing quality modes"
+    },
+    "Output" : {
+
+    },
+    "Pause" : {
+
+    },
+    "Pixel Aspect" : {
+
+    },
+    "Pixel Format" : {
+
+    },
+    "Play" : {
+
+    },
+    "Playback" : {
+
+    },
+    "Playback Info" : {
+
+    },
+    "Playback Speed" : {
+
+    },
+    "Playback position" : {
+
+    },
+    "Playlist" : {
+
+    },
+    "Presented" : {
+      "comment" : "Rate of new video frames shown on screen"
+    },
+    "Previous Frame" : {
+
+    },
+    "Previous Item" : {
+
+    },
+    "Primaries" : {
+
+    },
+    "Profile" : {
+
+    },
+    "Queue" : {
+      "comment" : "Buffered video frames out of queue capacity"
+    },
+    "Range" : {
+      "comment" : "Video signal range"
+    },
+    "Recent" : {
+      "comment" : "Heading above recently played files"
+    },
+    "Remaining time" : {
+
+    },
+    "Remove from Playlist" : {
+
+    },
+    "Remove from Recent" : {
+
+    },
+    "Renderer" : {
+
+    },
+    "Repeat Off" : {
+
+    },
+    "Replay" : {
+
+    },
+    "Reported Frame Rate" : {
+
+    },
+    "Reset" : {
+      "comment" : "Reset the selected track’s delay to zero"
+    },
+    "Reset Zoom" : {
+
+    },
+    "Reveal in Finder" : {
+
+    },
+    "Rotation" : {
+
+    },
+    "SDH" : {
+      "comment" : "Subtitles for people who are deaf or hard of hearing"
+    },
+    "Sample Rate" : {
+
+    },
+    "Scale" : {
+      "comment" : "How the video fits the window"
+    },
+    "Scaling Method" : {
+      "comment" : "How the player resamples video pixels"
+    },
+    "Script Size" : {
+
+    },
+    "Selected" : {
+      "comment" : "The audio track currently playing"
+    },
+    "Selected Track" : {
+
+    },
+    "Set Loop End" : {
+
+    },
+    "Set Loop Start" : {
+
+    },
+    "Show Details" : {
+
+    },
+    "Show Duration" : {
+
+    },
+    "Show File Details" : {
+
+    },
+    "Show Original" : {
+      "comment" : "Temporarily use standard scaling for comparison"
+    },
+    "Show Playback Info" : {
+
+    },
+    "Show Remaining Time" : {
+
+    },
+    "Size" : {
+
+    },
+    "Skipped" : {
+      "comment" : "Pictures superseded before submission"
+    },
+    "Source" : {
+      "comment" : "Where the subtitle track comes from"
+    },
+    "Speed" : {
+
+    },
+    "Standard" : {
+      "comment" : "Default bilinear video sampling"
+    },
+    "Stereo" : {
+
+    },
+    "Subtitle Delay" : {
+
+    },
+    "Subtitle Track" : {
+
+    },
+    "Subtitles" : {
+
+    },
+    "Subtitles %@" : {
+      "comment" : "Subtitles followed by the signed delay, including its unit"
+    },
+    "Takt couldn’t copy this frame." : {
+
+    },
+    "Takt couldn’t display the video." : {
+
+    },
+    "Takt couldn’t read the media in this file." : {
+
+    },
+    "Takt couldn’t render the subtitles." : {
+
+    },
+    "The audio sample rate is unknown." : {
+
+    },
+    "The file has no supported audio or video track." : {
+
+    },
+    "The file has no supported subtitle track." : {
+
+    },
+    "The selected track is unavailable." : {
+
+    },
+    "The track has an invalid time base." : {
+
+    },
+    "The track has no available decoder." : {
+
+    },
+    "The video has invalid display dimensions." : {
+
+    },
+    "The video has no visible picture area." : {
+
+    },
+    "The video uses an unsupported color matrix." : {
+
+    },
+    "Title" : {
+
+    },
+    "Top" : {
+      "comment" : "Chroma sample position"
+    },
+    "Top Left" : {
+      "comment" : "Chroma sample position"
+    },
+    "Track" : {
+      "comment" : "Name of an audio track"
+    },
+    "Track %lld" : {
+      "comment" : "Fallback name for an unnamed audio or subtitle track"
+    },
+    "Transfer" : {
+
+    },
+    "Unknown" : {
+
+    },
+    "Unmute" : {
+
+    },
+    "Video" : {
+
+    },
+    "Video Quality" : {
+
+    },
+    "Video Size" : {
+
+    },
+    "Volume" : {
+
+    },
+    "Zoom In" : {
+
+    },
+    "Zoom Out" : {
+
+    }
+  },
+  "version" : "1.0"
+}

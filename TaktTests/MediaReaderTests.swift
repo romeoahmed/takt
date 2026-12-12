@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import AVFoundation
+import CoreMedia
+import Foundation
 import Testing
 
 @testable import Takt
@@ -102,5 +103,17 @@ struct MediaReaderTests {
     defer { try? FileManager.default.removeItem(at: url) }
     let reader = MediaReader()
     await #expect(throws: FFmpegError.self) { try await reader.open(url) }
+  }
+
+  @Test func shiftsAudioAndTrimsAgainstThePresentationTime() async throws {
+    let reader = MediaReader()
+    _ = try await reader.open(TestMedia.url("Orbit.mp4"))
+    let offset = CMTime(value: 150, timescale: 1000)
+    try await reader.audio.seek(to: .zero, delay: offset)
+    let delayed = try #require(try await reader.audio.nextBuffer())
+    #expect(abs((delayed.presentationTimeStamp - offset).seconds) < 0.001)
+    try await reader.audio.seek(to: .zero, delay: .zero - offset)
+    let early = try #require(try await reader.audio.nextBuffer())
+    #expect(abs(early.presentationTimeStamp.seconds) < 0.001)
   }
 }

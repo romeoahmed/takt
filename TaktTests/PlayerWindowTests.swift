@@ -4,8 +4,6 @@
 
 import AVFoundation
 import AppKit
-import CoreMedia
-import Foundation
 import NowPlaying
 import Testing
 

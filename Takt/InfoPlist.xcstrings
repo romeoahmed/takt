@@ -1,0 +1,48 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "CFBundleName" : {
+      "comment" : "Bundle name",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Takt"
+          }
+        }
+      },
+      "shouldTranslate" : false
+    },
+    "Local Media" : {
+      "comment" : "Document type for audio and video files opened by Takt.",
+      "extractionState" : "manual"
+    },
+    "Matroska Audio" : {
+
+    },
+    "Matroska Video" : {
+
+    },
+    "NSHumanReadableCopyright" : {
+      "comment" : "Copyright (human-readable)",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : ""
+          }
+        }
+      },
+      "shouldTranslate" : false
+    },
+    "Presentation Graphics Subtitles" : {
+
+    },
+    "Text Subtitles" : {
+
+    }
+  },
+  "version" : "1.0"
+}

@@ -10,10 +10,7 @@ import Testing
 
 struct SubtitleTests {
   @Test func restoresActiveTextAndBitmapCues() async throws {
-    let url = try TestMedia.url("Transit.mkv")
-    let reader = MediaReader()
-    let info = try await reader.open(url)
-    let picture = try #require(try await reader.nextPicture())
+    let (info, picture) = try await TestMedia.firstPicture("Transit.mkv")
     #expect(info.subtitleTracks.map(\.codec) == ["SubRip", "PGS", "VobSub"])
     for stream in info.subtitleTracks {
       let track = try await SubtitleTrack.load(.embedded(stream.id), for: info)
@@ -38,6 +35,7 @@ struct SubtitleTests {
       let moved = try #require(shifted.first)
       #expect(original.bounds.size == moved.bounds.size)
       if stream.codec == "SubRip" {
+        #expect(moved.pixels === original.pixels)
         #expect(abs((shifted.map(\.bounds.maxY).max() ?? 0) - 0.75) < 0.001)
       } else {
         #expect(moved.bounds == original.bounds)
@@ -48,9 +46,7 @@ struct SubtitleTests {
   }
 
   @Test func captionsAvoidOnlyTheOverlappingControlsInsideTheCrop() async throws {
-    let reader = MediaReader()
-    let info = try await reader.open(TestMedia.url("Orbit.mp4"))
-    let picture = try #require(try await reader.nextPicture())
+    let (info, picture) = try await TestMedia.firstPicture("Orbit.mp4")
     let url = URL.temporaryDirectory.appending(path: UUID().uuidString + ".srt")
     defer { try? FileManager.default.removeItem(at: url) }
     try """
@@ -79,11 +75,22 @@ struct SubtitleTests {
     #expect(try bounds(2000, inset: 0).height == bottom.height)
   }
 
+  @Test func movingTextReusesItsMask() async throws {
+    let (info, picture) = try await TestMedia.firstPicture("Transit.mkv")
+    let track = try await SubtitleTrack.load(.external(TestMedia.url("glyph-width.ass")), for: info)
+    func glyph(_ ms: Int64) throws -> SubtitleTile {
+      try #require(
+        try track.tiles(at: ms, size: CGSize(width: 640, height: 360), picture: picture)?.last)
+    }
+    let first = try glyph(1250)
+    let next = try glyph(1750)
+    #expect(next.bounds.minX > first.bounds.minX)
+    #expect(next.pixels === first.pixels)
+  }
+
   @Test func laysOutExternalSubtitlesInDisplayOrientation() async throws {
-    let reader = MediaReader()
     func glyphWidths(in video: String) async throws -> (script: Int, caption: Int) {
-      let info = try await reader.open(TestMedia.url(video))
-      let picture = try #require(try await reader.nextPicture())
+      let (info, picture) = try await TestMedia.firstPicture(video)
       return try await (
         glyphWidth(of: "glyph-width.ass", in: info, picture: picture),
         glyphWidth(of: "caption.srt", in: info, picture: picture)
@@ -116,9 +123,7 @@ struct SubtitleTests {
   }
 
   @Test func usesSubtitleCanvasOrVideoRasterForBitmaps() async throws {
-    let reader = MediaReader()
-    let info = try await reader.open(TestMedia.url("Seek.mpg"))
-    let picture = try #require(try await reader.nextPicture())
+    let (info, picture) = try await TestMedia.firstPicture("Seek.mpg")
     let dvd = try #require(info.subtitleTracks.first)
     for (selection, canvas) in [
       (SubtitleSelection.embedded(dvd.id), CGSize(width: 720, height: 480)),

@@ -4,7 +4,6 @@
 
 import AVFoundation
 import CoreVideo
-import Foundation
 import Testing
 
 @testable import Takt
@@ -16,9 +15,17 @@ final class TestMedia {
       "Missing test resource: \(filename)")
   }
 
-  // Preview-only cases need stream metadata but no playback decoders.
   @concurrent static func inspect(_ filename: String) async throws -> MediaInfo {
     try MediaInput(url(filename)).inspect()
+  }
+
+  // Rendering and subtitle tests don't need a second demux cursor or an audio decoder.
+  @concurrent static func firstPicture(_ filename: String) async throws -> (MediaInfo, VideoPicture)
+  {
+    let input = try MediaInput(url(filename))
+    let info = try input.inspect()
+    let cursor = try VideoCursor(input, track: #require(info.videoTrack), origin: info.origin)
+    return (info, try #require(try cursor.nextPicture()))
   }
 
   static func syncLampIsLit(in picture: VideoPicture) -> Bool {

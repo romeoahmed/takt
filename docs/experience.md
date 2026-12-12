@@ -13,11 +13,15 @@ to locate a missing file, reveal it in Finder or open it in another
 window. At the end of an item, the next starts at zero. The last item
 offers Replay.
 
-The welcome screen shows up to four recent files with saved positions.
-Right-click a file to reveal, locate or remove it. **File → Open Recent**
-lists up to ten files and works even after you close the last window.
-**Clear Recent** also clears the file to reopen on launch. Playlists,
-bookmarks and resume positions stay intact.
+The welcome screen shows up to four recent files. Each row includes the
+parent folder and any saved position. Hover for the full path. Right-click
+to open a file in a new window, reveal it in Finder, locate it or remove
+it from Recent. In a narrow window the list moves below **Open File…**.
+Scroll to reach it in a short window.
+
+**File → Open Recent** lists up to ten files and works even after you
+close the last window. **Clear Recent** also clears the file to reopen
+on launch. Playlists, bookmarks and resume positions stay intact.
 
 ## Window and picture
 
@@ -28,7 +32,10 @@ current desktop and leaves room for open panels and playback controls.
 Restoring a window, changing playlist rows and advancing to the next
 item preserve the window size.
 
-Use the toolbar or View menu to toggle the playlist and File Details.
+While watching a video, the toolbar centers the filename between the
+playlist and File Details buttons. Hover over a shortened title to read
+the full name. The View menu also gives access to both panels.
+
 Click the video to focus it. Drag to move the window or pan a magnified
 picture. Choose **View → Video Size** to change how the picture fits.
 
@@ -42,15 +49,35 @@ picture. Choose **View → Video Size** to change how the picture fits.
 Pinch or press **⌘+** and **⌘−** to zoom from 25% to 400% of the selected
 size. **⌘0** resets zoom and pan.
 
-Double-click the video or use **⌃⌘F** for native full screen in a separate
-Space. **⌃⌥⌘F** fills the current desktop below the camera housing and
-locks the window edges. Only the active borderless window requests that
-macOS hide the Dock and menu bar. Both modes collapse the side panels
-and restore their previous state on exit.
-Escape dismisses an open volume popover before leaving full screen.
+Press **Fn+F** or double-click the video to toggle native full screen
+in a separate Space. You can also choose **View → Enter Full Screen**.
+
+**⌃⌥⌘F** fills the current desktop below the camera housing and locks
+the window edges. Only the active borderless window asks macOS to hide
+the Dock and menu bar. Both modes collapse the side panels and restore
+their previous state on exit. Escape dismisses an open volume popover
+before leaving full screen.
 
 **Window → Float on Top** keeps the ordinary player and all its controls
 above other windows. It returns to its usual level in either full-screen mode.
+
+## Picture quality and frame copies
+
+**View → Video Quality** changes sampling in the current window without
+changing the picture size. **Standard** uses bilinear filtering. **High
+Quality** reconstructs fine detail when enlarging and smooths detail when
+shrinking. **MetalFX Upscaling** uses Apple's spatial scaler for supported
+SDR enlargements. Other sizes and HDR use High Quality. Playback Info
+shows the active method. With High Quality or MetalFX selected, press
+**⌥⌘B** to toggle **Show Original**. The player displays “Original” while
+using Standard for comparison. Press again to return to the selected
+method. Choosing another quality ends the comparison.
+
+Choose **Edit → Copy Current Frame** or right-click the picture to copy
+an sRGB PNG at the video's full display dimensions. Both commands map
+HDR to SDR and exclude zoom, pan and controls. With a subtitle track
+selected, **Copy Current Frame with Subtitles** includes the active cues.
+Plain text wraps to the full picture even when the window shows a crop.
 
 ## Playback controls
 
@@ -69,7 +96,7 @@ Reduce Motion disables the fade and symbol transition.
 
 For audio, the controls stay visible. The player shows the track title
 or filename, followed by the available artist and album. Embedded artwork
-appears above the text or beside it in a short window. A music note takes
+appears above the text or beside it in a short window. A waveform takes
 its place if the file has no readable cover. The window title and playlist
 retain the filename.
 
@@ -82,10 +109,14 @@ the previous play state. A horizontal swipe over the picture shows the
 same preview and seeks when the gesture ends.
 
 Click the elapsed time or press **⌘J** to enter a timestamp or a relative
-offset such as `1:20.5` or `−15`. Click the duration to switch to remaining
-time. The window remembers your choice. Right-click the timeline to copy
-a time or set an A–B repeat at the pointer. **Playback → A–B Repeat** and
-More use the playhead position. Setting B returns to A.
+offset such as `1:20.5` or `−15`. Only seconds can have a fractional part.
+The field accepts decimal digits from other scripts and a period, comma
+or Arabic decimal separator. Copied timecodes always use `hh:mm:ss.SSS`.
+
+Click the duration to switch to remaining time. The window remembers
+your choice. Right-click the timeline to copy a time or set an A–B
+repeat at the pointer. **Playback → A–B Repeat** and More use the
+playhead position. Setting B returns to A.
 
 | Canvas key      | Action                                                                |
 | --------------- | --------------------------------------------------------------------- |
@@ -119,9 +150,10 @@ report, including the file location and collapsed sections.
 **⇧⌘I** toggles live Playback Info. Compare the source dimensions and
 reported frame rate with the decoded surface, Metal output and measured
 presentation rate. The overlay also shows queue depth, skipped and dropped
-pictures, display headroom, PCM format and speed. Frame age measures the time
-between the picture timestamp and its presentation on the media clock.
-It cannot measure speaker latency.
+pictures, display headroom, PCM format and speed. GPU time covers the last
+completed Metal submission. Frame Age measures the time between the
+picture timestamp and its presentation on the media clock. It cannot
+measure speaker latency. Short windows show a compact set of readings.
 
 **⌘N** opens another window. After the last window closes, **⌘O** opens a
 window and its Open panel. App menu commands follow the focused window.

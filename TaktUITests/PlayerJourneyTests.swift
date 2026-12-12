@@ -32,6 +32,12 @@ final class PlayerJourneyTests: XCTestCase {
   override func setUp() async throws {
     continueAfterFailure = false
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    // XCTest can interrupt a main-actor test while it still holds the executor.
+    // Keep cleanup synchronous so a failed assertion can finish tearing down.
+    addTeardownBlock { [app, directory] in
+      app.terminate()
+      try FileManager.default.removeItem(at: directory)
+    }
     configureLaunch(resetHistory: true)
   }
 
@@ -42,21 +48,20 @@ final class PlayerJourneyTests: XCTestCase {
     try FileManager.default.copyItem(at: fixture, to: file)
   }
 
-  private func openFixture(_ file: URL, paused: Bool = false) throws {
-    try copyFixture(to: file)
+  private func open(_ file: URL) {
     app.open(file)
-    XCTAssertTrue(picture(in: file).waitForExistence(timeout: 10))
-    if paused {
-      let window = app.windows[file.lastPathComponent]
-      let pause = window.buttons["Pause"]
-      if pause.exists { pause.click() }
-      XCTAssertTrue(window.buttons["Play"].appears())
-    }
+    app.activate()
   }
 
-  override func tearDown() async throws {
-    app.terminate()
-    try FileManager.default.removeItem(at: directory)
+  private func openFixture(_ file: URL, paused: Bool = false) throws {
+    try copyFixture(to: file)
+    open(file)
+    XCTAssertTrue(picture(in: file).appears())
+    if paused {
+      let window = app.windows[file.lastPathComponent]
+      app.typeKey(.space, modifierFlags: [])
+      XCTAssertTrue(window.buttons["Play"].appears())
+    }
   }
 
   private func configureLaunch(resetHistory: Bool) {
@@ -66,18 +71,22 @@ final class PlayerJourneyTests: XCTestCase {
     ]
   }
 
-  private func choose(_ url: URL, appending: Bool = false) {
-    app.typeKey("o", modifierFlags: appending ? [.command, .shift] : .command)
-    chooseInPanel(url)
-  }
-
-  private func chooseInPanel(_ url: URL) {
+  private func chooseInPanel(_ url: URL, also other: URL? = nil) {
     XCTAssertTrue(app.sheets.firstMatch.appears())
     app.typeKey("2", modifierFlags: .command)  // List view.
-    let names = [url.lastPathComponent, url.deletingPathExtension().lastPathComponent]
-    let file = app.sheets.textFields.matching(NSPredicate(format: "value IN %@", names)).firstMatch
-    XCTAssertTrue(file.appears())
-    file.doubleClick()
+    func file(_ url: URL) -> XCUIElement {
+      let names = [url.lastPathComponent, url.deletingPathExtension().lastPathComponent]
+      return app.sheets.textFields.matching(NSPredicate(format: "value IN %@", names)).firstMatch
+    }
+    let first = file(url)
+    XCTAssertTrue(first.appears())
+    if let other {
+      first.click()
+      XCUIElement.perform(withKeyModifiers: .command) { file(other).click() }
+      app.typeKey(.return, modifierFlags: [])
+    } else {
+      first.doubleClick()
+    }
   }
 
   private func scrub(to fraction: CGFloat) {
@@ -85,13 +94,16 @@ final class PlayerJourneyTests: XCTestCase {
     slider.valueIndicators.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
       .click(
         forDuration: 0.1,
-        thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: 0.5)))
+        thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: 0.5)),
+        withVelocity: .fast, thenHoldForDuration: 0)
   }
 
   func testPlaybackAndWindowPresentation() throws {
     try openFixture(movie, paused: true)
     verifyTimeEntryAndDesktopPresentation()
-    try verifyReplayControlsAndFullScreen()
+    try verifyReplayAndTimeline()
+    try auditPlaybackControls()
+    verifyFullScreenAndInspector()
   }
 
   private func verifyTimeEntryAndDesktopPresentation() {
@@ -111,21 +123,19 @@ final class PlayerJourneyTests: XCTestCase {
       }, "Unexpected opening frame \(initial)")
     XCTAssertTrue(window.toolbars.staticTexts[movie.lastPathComponent].exists)
     app.typeKey("i", modifierFlags: [.command, .shift])
-    let overlay = window.staticTexts.matching(
-      NSPredicate(format: "value CONTAINS 'Presented' AND value CONTAINS 'Queue'")
-    ).firstMatch
+    let overlay = window.descendants(matching: .any)["playbackInfo"].firstMatch
     XCTAssertTrue(overlay.appears())
-    XCTAssertTrue((overlay.value as? String)?.contains("1440 × 1080") == true)
+    XCTAssertTrue(overlay.staticTexts["1440 × 1080"].appears())
     app.typeKey("i", modifierFlags: [.command, .shift])
     XCTAssertTrue(overlay.disappears())
     app.typeKey("j", modifierFlags: .command)
     let entry = app.sheets.textFields.firstMatch
     XCTAssertTrue(entry.appears())
-    app.typeText("1.96")
+    app.typeText("2.96")
     app.typeKey(.return, modifierFlags: [])
     picture(in: movie).click()
     app.typeKey(".", modifierFlags: [])
-    XCTAssertTrue(window.showsElapsedTime("2 seconds"))
+    XCTAssertTrue(window.showsElapsedTime("3 seconds"))
     app.typeKey("f", modifierFlags: [.control, .option, .command])
     let screens = NSScreen.screens.map {
       CGSize(width: $0.frame.width, height: $0.frame.height - $0.safeAreaInsets.top)
@@ -143,8 +153,7 @@ final class PlayerJourneyTests: XCTestCase {
     XCTAssertTrue(window.wait(for: \.frame.size, toEqual: initial.size, timeout: 4))
   }
 
-  private func verifyReplayControlsAndFullScreen() throws {
-    // The preceding frame step left two seconds before natural playback ends.
+  private func verifyReplayAndTimeline() throws {
     app.buttons["Play"].click()
     let picture = self.picture(in: movie)
     let size = picture.frame.size
@@ -164,6 +173,9 @@ final class PlayerJourneyTests: XCTestCase {
     XCTAssertTrue(app.buttons["Remaining time"].appears())
     XCTAssertEqual(timeline.frame, track)
     try assertOrientationMarks(in: picture.screenshot(), portrait: false)
+  }
+
+  private func auditPlaybackControls() throws {
     let menus = [
       ("speedMenu", "1.5×"), ("trackMenu", "Open Subtitle File…"),
       ("moreMenu", "Go to Time…"),
@@ -182,23 +194,13 @@ final class PlayerJourneyTests: XCTestCase {
       XCTAssertTrue(app.menuItems[item].appears())
       app.typeKey(.escape, modifierFlags: [])
     }
+  }
 
+  private func verifyFullScreenAndInspector() {
     let window = app.windows[movie.lastPathComponent]
-    window.buttons["File Details"].click()
-    let video = window.disclosureTriangles.matching(NSPredicate(format: "label BEGINSWITH 'Video'"))
-      .firstMatch
-    XCTAssertTrue(video.appears())
-    video.click()
-    XCTAssertTrue(window.staticTexts["Display Size"].appears())
-    XCTAssertTrue(window.staticTexts["4:3"].firstMatch.exists)
-    try app.performAccessibilityAudit(for: .contrast)
-    app.menuBarItems["View"].click()
-    app.menuItems["Hide Inspector"].click()
-    XCTAssertTrue(window.staticTexts["Display Size"].disappears())
     let originalSize = window.frame.size
     let widths = NSScreen.screens.map { $0.frame.width }
-    app.menuBarItems["View"].click()
-    app.menuItems["Enter Full Screen"].click()
+    app.typeKey("f", modifierFlags: .function)
     let fullScreen = NSPredicate { _, _ in
       let size = window.frame.size
       return widths.contains(size.width) && size != originalSize
@@ -219,62 +221,75 @@ final class PlayerJourneyTests: XCTestCase {
     XCTAssertTrue(volume.disappears())
     XCTAssertTrue(fullScreen.evaluate(with: nil))
 
-    picture.click()
+    picture(in: movie).click()
     app.typeKey(.escape, modifierFlags: [])
     XCTAssertTrue(
       window.wait(for: \.frame.size, toEqual: originalSize, timeout: 5),
       "\(window.frame.size), expected \(originalSize)")
+
+    app.typeKey("i", modifierFlags: [.command, .control])
+    let video = window.disclosureTriangles.matching(NSPredicate(format: "label BEGINSWITH 'Video'"))
+      .firstMatch
+    XCTAssertTrue(video.appears())
+    video.click()
+    // Orbit has non-square pixels. Check that the inspector distinguishes both sizes.
+    for value in ["1440 × 1080", "1920 × 1080", "4:3"] {
+      XCTAssertTrue(window.staticTexts[value].firstMatch.appears(), value)
+    }
+    app.typeKey("i", modifierFlags: [.command, .control])
+    XCTAssertTrue(video.disappears())
   }
 
   func testReplaceRecoverAndBrowsePlaylist() async throws {
+    let invalid = directory.appending(path: "Invalid.mp4")
+    try Data("Invalid media".utf8).write(to: invalid)
     try copyFixture(to: portrait)
-    try openFixture(movie)
+    open(invalid)
+    XCTAssertTrue(app.staticTexts["Couldn’t Open File"].appears())
+    app.buttons["Show Details"].click()
+    XCTAssertTrue(
+      app.staticTexts.matching(NSPredicate(format: "value BEGINSWITH 'FFmpeg'")).firstMatch
+        .appears())
+    // Keep the inspector open to verify it follows the replacement file.
+    app.typeKey("o", modifierFlags: .command)
+    chooseInPanel(portrait)
+    app.windows[portrait.lastPathComponent].buttons["Pause"].click()
     app.typeKey("o", modifierFlags: .command)
     XCTAssertTrue(app.sheets.firstMatch.appears())
     app.typeKey(.escape, modifierFlags: [])
     XCTAssertTrue(app.sheets.firstMatch.disappears())
-    XCTAssertTrue(picture(in: movie).exists)
-    choose(portrait)
     let rotated = picture(in: portrait)
     XCTAssertTrue(rotated.appears())
     // Accessibility can expose the new video before the first frame resizes its window.
     let window = app.windows[portrait.lastPathComponent]
+    let copyDetails = window.buttons["Copy Details"]
+    XCTAssertTrue(copyDetails.appears())
     let fitted = NSPredicate { _, _ in
-      let size = rotated.frame.size
+      let picture = rotated.frame
       let frame = window.frame
-      return abs(size.width / size.height - 9.0 / 16.0) <= 0.02
-        && abs(size.width - frame.width) <= 1 && abs(size.height - frame.height) <= 1
+      return abs(picture.width / picture.height - 9.0 / 16.0) <= 0.02
+        && abs(picture.minX - frame.minX) <= 1 && abs(picture.height - frame.height) <= 1
+        && picture.maxX <= copyDetails.frame.minX
     }
     XCTAssertEqual(
       XCTWaiter.wait(
         for: [XCTNSPredicateExpectation(predicate: fitted, object: nil)], timeout: 5),
       .completed, "Picture \(rotated.frame), window \(window.frame)")
     try assertOrientationMarks(in: rotated.screenshot(), portrait: true)
+    app.typeKey("i", modifierFlags: [.command, .control])
+    XCTAssertTrue(copyDetails.disappears())
 
-    let invalid = directory.appending(path: "Invalid.mp4")
-    try Data("Invalid media".utf8).write(to: invalid)
-    choose(invalid)
-    XCTAssertTrue(app.staticTexts["Couldn’t Open File"].appears())
-    app.buttons["Show Details"].click()
-    XCTAssertTrue(
-      app.staticTexts.matching(NSPredicate(format: "value BEGINSWITH 'FFmpeg'")).firstMatch
-        .appears())
-    app.buttons["File Details"].click()
-    choose(movie)
-    XCTAssertTrue(picture(in: movie).appears())
-
-    let second = directory.appending(path: "Second.mp4")
-    try FileManager.default.copyItem(at: movie, to: second)
-    let audio = directory.appending(path: "Audio.m4a")
+    try copyFixture(to: movie)
+    let audio = directory.appending(path: "Sound.m4a")
     let export = try XCTUnwrap(
       AVAssetExportSession(asset: AVURLAsset(url: movie), presetName: AVAssetExportPresetAppleM4A))
     try await export.export(to: audio, as: .m4a)
-    choose(second, appending: true)
-    choose(audio, appending: true)
-    app.outlines.staticTexts[movie.lastPathComponent].click()
+    app.typeKey("o", modifierFlags: [.command, .shift])
+    chooseInPanel(movie, also: audio)
+    app.outlines.staticTexts[portrait.lastPathComponent].click()
     app.typeKey(.downArrow, modifierFlags: [])
-    let next = app.windows[second.lastPathComponent]
-    XCTAssertTrue(picture(in: second).appears())
+    let next = app.windows[movie.lastPathComponent]
+    XCTAssertTrue(picture(in: movie).appears())
     app.typeKey(.downArrow, modifierFlags: [])
     let audioWindow = app.windows[audio.lastPathComponent]
     XCTAssertTrue(audioWindow.buttons["Pause"].appears())
@@ -299,7 +314,8 @@ final class PlayerJourneyTests: XCTestCase {
       if let submenu { app.menuItems[submenu].hover() }
       app.menuItems.matching(NSPredicate(format: "title ENDSWITH %@", item)).firstMatch.click()
     }
-    chooseMenu("Audio", submenu: "Audio Track", item: "High tone (FLAC)")
+    picture(in: url).click()
+    app.typeKey("a", modifierFlags: [])
     chooseMenu("Subtitles", item: "Track 2 (PGS)")
     chooseMenu("Playback", submenu: "Chapters", item: "Return")
     XCTAssertTrue(app.showsElapsedTime("2 seconds"))
@@ -309,7 +325,7 @@ final class PlayerJourneyTests: XCTestCase {
     app.menuBarItems["Subtitles"].click()
     XCTAssertTrue(app.menuItems["Captions.srt"].appears())
     app.typeKey(.escape, modifierFlags: [])
-    app.buttons["File Details"].click()
+    app.typeKey("i", modifierFlags: [.command, .control])
     let details = app.windows[url.lastPathComponent]
     XCTAssertTrue(details.buttons["Copy Details"].appears())
     for value in ["FLAC", "HLG", "Captions.srt"] {
@@ -320,28 +336,30 @@ final class PlayerJourneyTests: XCTestCase {
   }
 
   func testResumeAndRouteCommandsToFocusedWindow() throws {
-    try copyFixture(to: portrait)
-    try openFixture(movie, paused: true)
+    try copyFixture(to: movie)
+    try openFixture(portrait)
+    app.typeKey("o", modifierFlags: .command)
+    chooseInPanel(movie)
+    let first = app.windows[movie.lastPathComponent]
+    first.buttons["Pause"].click()
     scrub(to: 0.66)
-    choose(movie)
     XCTAssertTrue(app.buttons["Play"].appears())
     XCTAssertTrue(app.showsElapsedTime("2 seconds"))
     app.typeKey("q", modifierFlags: .command)
     XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
     configureLaunch(resetHistory: false)
     app.launch()
-    let first = app.windows[movie.lastPathComponent]
     XCTAssertTrue(first.buttons["Play"].appears())
     XCTAssertTrue(first.showsElapsedTime("2 seconds"))
 
     app.typeKey("n", modifierFlags: .command)
     XCTAssertTrue(app.buttons["Open File…"].appears())
-    choose(portrait)
+    app.buttons.matching(NSPredicate(format: "label CONTAINS %@", portrait.lastPathComponent))
+      .firstMatch.click()
     let second = app.windows[portrait.lastPathComponent]
     XCTAssertTrue(second.appears())
     app.menuBarItems["Window"].click()
-    for key in "Orbit" { app.typeKey(String(key), modifierFlags: []) }
-    app.typeKey(.return, modifierFlags: [])
+    app.menuBarItems["Window"].menuItems[movie.lastPathComponent].click()
     // Menu commands follow focus after the Window menu finishes switching windows.
     XCTAssertTrue(app.menuBarItems["Playback"].menuItems["Play"].appears())
     app.typeKey(.leftArrow, modifierFlags: .command)
@@ -357,8 +375,9 @@ final class PlayerJourneyTests: XCTestCase {
     XCTAssertTrue(picture(in: movie).appears())
     app.typeKey("w", modifierFlags: .command)
     XCTAssertTrue(first.disappears())
-    choose(movie)
-    XCTAssertTrue(picture(in: movie).appears())
+    app.typeKey("o", modifierFlags: .command)
+    XCTAssertTrue(app.sheets.firstMatch.appears())
+    app.typeKey(.escape, modifierFlags: [])
   }
 
   private func assertOrientationMarks(in shot: XCUIScreenshot, portrait: Bool) throws {

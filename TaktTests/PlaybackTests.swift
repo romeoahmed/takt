@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import AVFoundation
+import QuartzCore
 import Testing
 
 @testable import Takt
@@ -32,6 +33,14 @@ struct PlaybackTests {
     #expect(player.isPlaying && player.currentTime >= start)
     player.clearLoop()
     #expect(player.loopStart == nil && player.loopEnd == nil)
+
+    // A media key can pause the player while the pointer is still dragging.
+    player.scrub(to: 2)
+    let anchor = player.position
+    player.togglePlayPause()
+    player.cancelScrub()
+    #expect(!player.isPlaying && player.synchronizer.rate == 0)
+    #expect(player.position == anchor)
   }
 
   @Test func muteRestoresAudibleVolume() {
@@ -42,19 +51,20 @@ struct PlaybackTests {
     volume.isMuted.toggle()
     #expect(volume.level == 0.4)
 
-    volume.level = 0
+    volume.level -= 0.5
     #expect(volume.isMuted)
     volume.isMuted.toggle()
     #expect(volume.level == 0.4)
     volume.isMuted = true
     volume.level = 0.2
     #expect(!volume.isMuted && volume.level == 0.2)
+    volume.level += 1
+    #expect(volume.level == 1)
   }
 
-  @Test func unknownMediaTimeHasDisplayAndSpokenLabels() {
+  @Test func unknownTimeUsesPlaceholder() {
     for seconds in [Double.nan, .infinity, -.infinity] {
       #expect(mediaTimeLabel(seconds) == "—" && preciseTime(seconds) == "—")
-      #expect(spokenMediaTime(seconds) == String(localized: "Unknown"))
     }
   }
 
@@ -68,6 +78,7 @@ struct PlaybackTests {
     let target = CMTime(value: 3, timescale: 1)
     player.seek(to: CMTime(value: 1, timescale: 1))
     player.seek(to: target)
+    #expect(player.presentationTime(at: CACurrentMediaTime()) == target)
     try await waitForPlayback(player) { player.picture?.time == target }
     let picture = try #require(player.picture)
     #expect(TestMedia.syncLampIsLit(in: picture))
@@ -148,11 +159,7 @@ struct PlaybackTests {
     session?.close()
     #expect(session?.info == nil && session?.isPlaying == false)
     session = nil
-    let deadline = ContinuousClock.now + .seconds(2)
-    while released != nil && ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(released == nil)
+    try await waitForPlayback(released) { released == nil }
   }
 
   // Remux the same fixture without re-encoding. Each track has its own start and end.

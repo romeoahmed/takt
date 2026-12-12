@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import AVFoundation
 import CFFmpeg
+import CoreMedia
 import Testing
 import VideoToolbox
 
@@ -75,6 +75,21 @@ struct MediaFormatTests {
     #expect(picture.decoder == .dav1d && picture.isTenBit && picture.time == target)
     let pcm = try #require(try await reader.audio.nextBuffer())
     #expect(pcm.presentationTimeStamp == target)
+  }
+
+  @Test func identifiesChannelLayoutsAndChromaPositions() async throws {
+    let media = try await TestMedia.inspect("Transit.mkv")
+    let layouts = media.audioTracks.compactMap { track in
+      track.details.first { $0.label == String(localized: "Channel Layout") }?.value
+    }
+    #expect(layouts == [String(localized: "Mono"), String(localized: "Stereo")])
+    let locations = [
+      AVCHROMA_LOC_LEFT, AVCHROMA_LOC_CENTER, AVCHROMA_LOC_TOPLEFT,
+      AVCHROMA_LOC_TOP, AVCHROMA_LOC_BOTTOMLEFT, AVCHROMA_LOC_BOTTOM,
+    ]
+    let keys = locations.compactMap { MediaInput.chromaLocation($0)?.key }
+    #expect(keys == ["Left", "Center", "Top Left", "Top", "Bottom Left", "Bottom"])
+    #expect(MediaInput.chromaLocation(AVCHROMA_LOC_UNSPECIFIED) == nil)
   }
 
   @Test func codecLevelsUseEachFormatsNumbering() {

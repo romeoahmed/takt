@@ -30,7 +30,7 @@ clips in `TestMedia/` under the build products and copies each bundle's
 declared resources. To play the clips yourself, run
 `./scripts/generate-fixtures.zsh` and open them from `build/fixtures/`.
 The generator reads the chapter map, caption and bitmap cue from
-`Fixtures/`. The ASS glyph-width script goes directly into the unit test
+`Fixtures/`. The moving ASS glyph sample goes directly into the unit test
 bundle. [Generator](../scripts/generate-fixtures.zsh) · [Fixture inputs](../Fixtures)
 
 | Fixture                 | What to check                                                                                                                                                                                                               |
@@ -45,26 +45,74 @@ bundle. [Generator](../scripts/generate-fixtures.zsh) · [Fixture inputs](../Fix
 
 - [Reader](../TaktTests/MediaReaderTests.swift) and [format](../TaktTests/MediaFormatTests.swift)
   tests compare flash and tone timestamps within 2 ms on both H.264 paths.
-  They also check audio channels after track changes, 10-bit luma codes
-  and HDR metadata.
+  They also check audio offsets, channels after track changes, 10-bit
+  luma codes and HDR metadata.
 - [Playback](../TaktTests/PlaybackTests.swift) tests remux Orbit tracks to
   vary start and end times and isolate audio or video. [Subtitle tests](../TaktTests/SubtitleTests.swift)
-  measure glyph widths, bitmap placement and caption clearance after cropping.
-- [Viewing tests](../TaktTests/ViewingTests.swift) check long-GOP refinement,
-  thumbnail reuse at frame boundaries and EOF, HDR patch order, stepping,
-  audio offsets, time entry, window sizing and presentation statistics.
+  measure glyph widths, mask reuse during motion, bitmap placement and
+  caption clearance after cropping.
+- [Preview tests](../TaktTests/VideoPreviewTests.swift) cover long GOPs,
+  thumbnail reuse, frame stepping, sparse frames and audio-only tails.
+  [Viewing tests](../TaktTests/ViewingTests.swift) check time entry, window
+  sizing, quality comparisons, inspector state and presentation statistics.
+- [Renderer tests](../TaktTests/VideoRendererTests.swift) exercise Metal
+  on the host GPU. They compare PQ and HLG patches in PNG copies and
+  thumbnails, check subtitle placement after cropping and scaling, and
+  sample both sides of a high-contrast edge during enlargement and reduction.
 - [Window tests](../TaktTests/PlayerWindowTests.swift) exercise playlists,
   file access, resume and Now Playing. They embed a frame from Orbit in a
   temporary M4A to check artwork and tags. Keep these tests serial because
   autoplaying windows can claim the same app-wide primary session.
   [Swift Testing parallelization](https://developer.apple.com/documentation/testing/parallelization)
 - [UI tests](../TaktUITests/PlayerJourneyTests.swift) cover playback and
-  full screen, playlist navigation and error recovery, track and chapter
-  selection, and multiwindow restoration. They use English labels, real
-  Open panels and system accessibility audits.
+  both full-screen modes, playlist navigation and error recovery, track
+  and chapter selection, and multiwindow restoration. They open fixtures
+  by URL and use real Open panels for replacement, multi-file append and
+  captions. The inspector test compares encoded size, display size and
+  pixel aspect. The accessibility audit checks actions and contrast on a
+  paused video frame. The tests open each playback menu and verify an
+  item because XCTest can miss the press action on SwiftUI menu buttons.
+
+## Localization
+
+English is the development language. Build in Xcode to update
+[Localizable.xcstrings](../Takt/Localizable.xcstrings) and
+[InfoPlist.xcstrings](../Takt/InfoPlist.xcstrings). Xcode extracts the
+imported type descriptions. Keep the document type name `Local Media`
+in sync with the source plist manually.
+
+Use SwiftUI literals or `LocalizedStringResource` for interface text and
+`String(localized:)` at string-only boundaries. Give ambiguous words a
+translator comment. Keep identifiers, file metadata and technical names
+independent of the catalog. Format numbers at the point of display.
+The timeline uses localized clock and spoken duration formats. Copied
+timecodes use a fixed decimal point so they round-trip through Go to Time.
+
+A command-line build emits `.stringsdata` without updating the catalogs.
+Check extraction and export together by comparing the English XLIFF keys
+with the catalogs and the app target's `.stringsdata`. XLIFF also includes
+the bundle name and copyright with `translate="no"`. Check every branch
+that returns localized text, especially in switch expressions.
+
+```sh
+xcodebuild -exportLocalizations -project Takt.xcodeproj -exportLanguage en \
+  -localizationPath build/Localizations
+```
+
+Use Xcode's [pseudolanguages](https://developer.apple.com/documentation/xcode/testing-localizations-when-running-your-app)
+to check long labels, the inspector, alerts and time entry. In a
+right-to-left layout, the panels and volume control mirror. The transport
+buttons and playback timeline still advance to the right.
 
 ## Manual checks and profiling
 
+- **Welcome and toolbar.** Review [Welcome](../Takt/UI/WelcomeView.swift)
+  and [Audio without artwork](../Takt/UI/AudioCanvas.swift) in Xcode
+  previews with light and dark appearances. Open a new window with
+  several recent files, including two with the same name in different
+  folders. Check long names, saved times and scrolling at minimum size.
+  Open a video, toggle each side panel and check the title over a bright
+  frame. The picture should stay still as the toolbar fades.
 - **Sync and audio output.** Play, pause and seek in `Orbit.mp4` with speakers.
   Use `-TaktSoftwareDecoding YES` in the Debug scheme's Run arguments to force
   software decoding. Switch audio output during playback and listen for sync
@@ -78,10 +126,11 @@ bundle. [Generator](../scripts/generate-fixtures.zsh) · [Fixture inputs](../Fix
 - **Audio artwork.** Open a track with the back cover stored before the
   front cover. Check the front cover, title and artist in the player and
   Control Center. Resize the window and switch to a file without artwork.
-- **Accessibility.** Use the audio preview to check a long title without
-  artwork. In the app, inspect the controls over bright and dark scenes with
-  Increase Contrast and Reduce Transparency. Adjust the scrubber with VoiceOver
-  and listen for the new position. [Preview](../Takt/AudioCanvas.swift) · [Accessibility Inspector](https://developer.apple.com/documentation/accessibility/accessibility-inspector)
+- **Accessibility.** Audit the expanded File Details panel in
+  [Accessibility Inspector](https://developer.apple.com/documentation/accessibility/accessibility-inspector)
+  with the window unobstructed. Check the controls over bright and dark
+  scenes with Increase Contrast and Reduce Transparency. Use VoiceOver
+  to adjust the timeline and listen for the new position.
 - **Presentation.** Pan and zoom `Peak.mp4`, then compare Fit and Fill with
   plain text and authored subtitles. Move the window between displays,
   enter and leave both full-screen modes and change the active window.
@@ -98,11 +147,18 @@ poorly interleaved tracks. Compare queue depth, dropped frames and time
 to stop.
 
 - In **SwiftUI**, compare view updates with the controls visible and
-  hidden. [SwiftUI performance](https://developer.apple.com/documentation/xcode/understanding-and-improving-swiftui-performance)
+  hidden. Check that moving the playhead leaves the toolbar, inspector
+  and playlist idle. [SwiftUI performance](https://developer.apple.com/documentation/xcode/understanding-and-improving-swiftui-performance)
+- In **Allocations**, compare PCM buffer lifetimes during steady playback
+  and repeated seeks. Scrub back and forth across a long GOP to check
+  thumbnail reuse. Allow the preview cursor to expire before measuring
+  retained memory.
 - In **Swift Concurrency**, inspect waiting tasks. Measure a seek from
   the request to the first new picture.
 - In **Metal System Trace**, check missed presentations and compare
   uploads for a held cue, an animated caption and a pan across a bitmap.
+  Compare Standard, High Quality and MetalFX above the source resolution.
+  Pause, toggle Show Original and resize while subtitles are visible.
   Enable Metal API Validation separately to check resource lifetimes.
 
 [Instruments in Xcode 27](https://developer.apple.com/videos/play/wwdc2026/258/)
