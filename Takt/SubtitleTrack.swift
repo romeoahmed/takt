@@ -44,10 +44,31 @@ private struct BitmapCue {
 final class SubtitleTrack {
   private enum Content {
     case text(ASSSubtitles)
-    case bitmap([BitmapCue])
+    case bitmap([BitmapCue], canvas: CGSize?)
   }
 
   private let content: Content
+  var followsViewport: Bool {
+    if case .text(let script) = content { return script.isPlainText }
+    return false
+  }
+
+  var rendererName: String {
+    switch content {
+    case .bitmap: "Bitmap"
+    case .text: "libass"
+    }
+  }
+  var layout: MediaField? {
+    switch content {
+    case .bitmap(_, let canvas):
+      return canvas.map { .init("Canvas", "\(Int($0.width)) × \(Int($0.height))") }
+    case .text(let script):
+      guard !script.isPlainText, let size = script.scriptSize else { return nil }
+      return .init("Script Size", "\(Int(size.width)) × \(Int(size.height))")
+    }
+  }
+
   private var displayedBitmap: Int?
 
   private init(_ content: Content) {
@@ -101,6 +122,7 @@ final class SubtitleTrack {
       avcodec_descriptor_get(decoder.pointee.id).pointee.props & AV_CODEC_PROP_BITMAP_SUB != 0
     let text = isBitmap ? nil : try ASSSubtitles(.packets(input, codec.pointee))
     var cues: [BitmapCue] = []
+    var firstCanvas: CGSize?
 
     while true {
       try Task.checkCancellation()
@@ -130,6 +152,7 @@ final class SubtitleTrack {
         let canvas =
           codec.pointee.width > 0 && codec.pointee.height > 0
           ? CGSize(width: Int(codec.pointee.width), height: Int(codec.pointee.height)) : videoSize
+        if firstCanvas == nil && canvas.width > 0 && canvas.height > 0 { firstCanvas = canvas }
         let images = try rectangles.compactMap { rect -> BitmapCue.Image? in
           guard let rect else { return nil }
           return try bitmap(rect.pointee, canvas: canvas)
@@ -138,7 +161,7 @@ final class SubtitleTrack {
       }
     }
     if let text { return .text(text) }
-    return .bitmap(cues.sorted { $0.start < $1.start })
+    return .bitmap(cues.sorted { $0.start < $1.start }, canvas: firstCanvas)
   }
 
   private static func bitmap(
@@ -169,14 +192,36 @@ final class SubtitleTrack {
   }
 
   /// Returns nil to reuse the last textures and an empty array to clear the overlay.
-  func tiles(at milliseconds: Int64, size: CGSize, picture: VideoPicture, refresh: Bool = false)
+  func tiles(
+    at milliseconds: Int64, size: CGSize, picture: VideoPicture, refresh: Bool = false,
+    viewport: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), bottomInset: CGFloat = 0
+  )
     throws
     -> [SubtitleTile]?
   {
     switch content {
     case .text(let text):
-      return text.tiles(at: milliseconds, size: size, picture: picture, refresh: refresh)
-    case .bitmap(let cues):
+      guard text.isPlainText else {
+        return text.tiles(at: milliseconds, size: size, picture: picture, refresh: refresh)
+      }
+      // Keep ordinary captions inside the visible crop. Authored coordinates follow the film.
+      let visible = CGSize(
+        width: viewport.width * size.width, height: viewport.height * size.height)
+      guard
+        let tiles = text.tiles(at: milliseconds, size: visible, picture: picture, refresh: refresh)
+      else { return nil }
+      // Shift the whole caption together so controls never change the font size or wrapping.
+      let bounds = tiles.reduce(CGRect.null) { $0.union($1.bounds) }
+      let shift = max(0, min(bounds.minY, bounds.maxY - (1 - bottomInset)))
+      let transform = CGAffineTransform(translationX: viewport.minX, y: viewport.minY)
+        .scaledBy(x: viewport.width, y: viewport.height).translatedBy(x: 0, y: -shift)
+      return tiles.map { tile in
+        let bounds = tile.bounds.applying(transform)
+        return SubtitleTile(
+          width: tile.width, height: tile.height, bounds: bounds, bytes: tile.bytes, tint: tile.tint
+        )
+      }
+    case .bitmap(let cues, _):
       // A new display set replaces the previous one, even when the new set has no images.
       let index = cues.index(atOrBefore: milliseconds, by: \.start).flatMap {
         milliseconds < cues[$0].end ? $0 : nil

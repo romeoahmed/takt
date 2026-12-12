@@ -23,9 +23,18 @@ struct VideoPicture: Sendable {
   var id: ObjectIdentifier { ObjectIdentifier(lease) }
   let time: CMTime
   let duration: CMTime
-  let isHardwareDecoded: Bool
+  enum Decoder: String {
+    case videoToolbox = "VideoToolbox"
+    case dav1d
+    case ffmpeg = "FFmpeg"
+  }
+  let decoder: Decoder
   let image: CVReadOnlyPixelBuffer
 
+  let aperture: CGRect
+  let transform: CGAffineTransform
+  let pixelAspectRatio: (width: Int32, height: Int32)
+  var pixelAspect: CGFloat { CGFloat(pixelAspectRatio.width) / CGFloat(pixelAspectRatio.height) }
   let orientedStorageSize: CGSize
   let displaySize: CGSize
   // Clip-space position and top-left-origin texture coordinates in strip order.
@@ -52,14 +61,14 @@ struct VideoPicture: Sendable {
   }
 
   init(
-    time: CMTime, duration: CMTime, surface: UnsafeMutablePointer<AVFrame>,
+    time: CMTime, duration: CMTime, decoder: Decoder, surface: UnsafeMutablePointer<AVFrame>,
     frame: UnsafeMutablePointer<AVFrame>, stream: UnsafeMutablePointer<AVStream>,
     input: UnsafeMutablePointer<AVFormatContext>?
   ) throws {
     let decoded = frame.pointee
     self.time = time
     self.duration = duration
-    isHardwareDecoded = decoded.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
+    self.decoder = decoder
     guard let storage = surface.pointee.data.3, let buffer = surface.pointee.buf.0 else {
       throw PlaybackError("The decoded picture has no pixel buffer.")
     }
@@ -94,6 +103,9 @@ struct VideoPicture: Sendable {
     }
     let rect = CGRect(x: 0, y: 0, width: aperture.width * pixelWidth, height: aperture.height)
     let transform = Self.displayTransform(frame, stream)
+    self.aperture = aperture
+    self.transform = transform
+    pixelAspectRatio = pixelWidth == 1 ? (1, 1) : (sar.num, sar.den)
     orientedStorageSize = aperture.applying(transform).size
     let bounds = rect.applying(transform)
     guard bounds.width > 0, bounds.height > 0 else {

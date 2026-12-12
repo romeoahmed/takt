@@ -1,12 +1,14 @@
 # Video and subtitles
 
-Both decode paths produce a bi-planar pixel buffer. Each picture carries
-the timing, geometry and color information needed to draw it on the
-window's `CAMetalLayer`.
+Hardware and software decoders feed the same Metal renderer. Each
+picture carries a bi-planar pixel buffer, presentation time, display
+geometry and color metadata.
 
 ## From decoder to texture
 
-FFmpeg negotiates VideoToolbox with the supplied device. For AV1, Takt
+FFmpeg negotiates VideoToolbox with the supplied device. Known 4:2:2,
+4:4:4 and 12-bit sources go directly to the software converter. Software
+video decoding uses up to four threads per decoder. For AV1, Takt
 selects FFmpeg's native decoder when hardware decoding is enabled and
 VideoToolbox reports AV1 support. dav1d supplies the software path. If a
 hardware decoder fails while reading frames, the reader reopens in software
@@ -73,25 +75,56 @@ allocator reuse. Layer color-space, format and metadata changes take
 effect on the next drawable.
 [Metal 4 submission](https://developer.apple.com/documentation/metal/drawing-a-triangle-with-metal-4) · [Layer residency](https://developer.apple.com/documentation/quartzcore/cametallayer/residencyset)
 
+The drawable covers the visible region. Zoom and pan change the Metal
+viewport. Authored subtitles follow the picture, so panning alone
+requires no new bitmap decompression or texture upload.
+
+### Playback Info
+
+The optional overlay refreshes twice a second. Presented FPS uses the
+last second of nonzero `presentedTime` values for new pictures. Redrawing
+subtitles on a held picture adds no frame. Skipped counts pictures
+superseded in one selection pass. Dropped counts submitted pictures with
+a zero presentation time. A pause, scrub, seek or rate change resets the
+timing interval and invalidates pending measurements.
+[Drawable presentation time](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime)
+
+## Timeline previews
+
+Core Image crops and orients [thumbnails](../Takt/VideoPreview.swift),
+corrects pixel aspect and maps HDR to sRGB without subtitles. For HDR
+images with headroom above one, `CISystemToneMap` targets standard dynamic
+range at display headroom 1. Otherwise the HDR input uses Core Image's
+`toneMapHDRtoSDR` option. The longest edge targets at most 480 pixels.
+[System tone mapping](https://developer.apple.com/documentation/coreimage/cisystemtonemap)
+
 ## Subtitles
 
-Selecting a track loads its cues and releases file access when reading
-finishes. Embedded cues use the movie's time origin. External cue times are
-relative to playback zero. FFmpeg reads the selected stream on a separate
-cursor for embedded tracks and external SRT, WebVTT and PGS files. For text
-it supplies timed ASS events to libass. Standalone ASS/SSA
-scripts go directly to libass, preserving headers, styles and embedded
-fonts. Container font attachments are registered before selecting the
-Core Text font provider. Converted text enables Unicode line breaking.
+Takt loads a replacement track before switching. A failed load leaves
+the previous subtitles and delay intact. File access ends after reading.
+Embedded cues use the movie's time origin. External cue times are relative
+to playback zero.
+
+FFmpeg reads embedded tracks and external SRT, WebVTT and PGS files on a
+separate cursor. It passes text to libass as timed ASS events. Standalone
+ASS/SSA scripts go directly to libass, preserving headers, styles and
+embedded fonts. Takt registers attached fonts before selecting the Core
+Text font provider and enables Unicode line breaking for converted text.
 [FFmpeg subtitle decoding](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavfilter/vf_subtitles.c) · [libass API](https://github.com/libass/libass/blob/0.17.5/libass/ass.h)
 
-At presentation time libass renders the active events at drawable size.
+At presentation time libass renders the active events into masks. The
+raster keeps its aspect ratio and caps the long edge at 4096 pixels.
+Metal scales the normalized tile bounds to the video viewport.
 Native ASS/SSA uses the clean aperture in display orientation, before
 sample-aspect correction. libass derives pixel aspect from that storage
-size and the drawable unless the script supplies its own layout resolution.
-Converted plain text uses square pixels. Takt copies the visible bytes of
-each mask row and draws the masks in script order. For SDR, script and
-video YCbCr conversions share FFmpeg's luma coefficients.
+size and the output dimensions unless the script specifies its own layout.
+Converted plain text uses square pixels and stays within the visible area.
+If the bottom of a plain caption crosses the control bar, the masks move
+up together by the overlap, stopping at the top of the visible picture.
+Captions above the bar stay in place. Font size and line breaks are stable.
+Takt copies the visible bytes of each mask row and draws the masks in
+script order. For SDR, script and video YCbCr conversions share FFmpeg's
+luma coefficients.
 
 PGS and VobSub rectangles use their decoded palette and canvas. DVD
 streams without a declared canvas use the video raster. Takt keeps the
@@ -99,10 +132,14 @@ rectangles compressed and looks up the latest display set by start time,
 including when seeking into a cue. An expired or empty set clears the
 overlay.
 
-Unchanged subtitle images reuse their textures and packed parameter
-buffer. Each tile draw binds its texture and buffer offset in the same
-Metal 4 argument table. Metal snapshots the bindings when the draw is
-encoded. In HDR the shader converts subtitle sRGB to linear BT.2020 at
-graphics white (203 cd/m² for PQ, 75% signal for HLG). Core Animation
-tone maps the combined picture.
+Unchanged cues keep their textures and parameters. When a cue changes,
+the renderer reuses textures with matching dimensions and pixel formats.
+It writes parameters directly into a shared buffer sized for the current
+tile count. The previous draw must finish before either resource changes.
+Each draw snapshots the tile's texture and buffer offset from the same
+Metal 4 argument table.
+
+In HDR the shader converts subtitle sRGB to linear BT.2020 at graphics
+white (203 cd/m² for PQ, 75% signal for HLG). Core Animation tone maps
+the combined picture.
 [Metal argument tables](https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/setargumenttable%28_%3Astages%3A%29) · [ASS image layout](https://github.com/libass/libass/blob/0.17.5/libass/ass.h) · [ASS color semantics](https://github.com/libass/libass/blob/0.17.5/libass/ass_types.h)

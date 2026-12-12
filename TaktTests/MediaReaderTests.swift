@@ -18,7 +18,7 @@ struct MediaReaderTests {
     var videoEnd = CMTime.zero
     var frames = 0
     while let frame = try await reader.nextPicture() {
-      #expect(frame.isHardwareDecoded == useHardware)
+      #expect(frame.decoder == (useHardware ? .videoToolbox : .ffmpeg))
       #expect(frame.displaySize == CGSize(width: 1920, height: 1080))
       #expect(frame.time == videoEnd)
       if TestMedia.syncLampIsLit(in: frame) { flashes.append(frame.time) }
@@ -30,7 +30,7 @@ struct MediaReaderTests {
     #expect(videoEnd == info.duration)
     var audioEnd = CMTime.zero
     var peaks = [CMTime]()
-    while let sample = try await reader.nextAudioBuffer() {
+    while let sample = try await reader.audio.nextBuffer() {
       #expect(sample.presentationTimeStamp == audioEnd)
       audioEnd = sample.presentationTimeStamp + sample.duration
       let offset =
@@ -49,11 +49,11 @@ struct MediaReaderTests {
     for second in [3, 1, 2] {
       let target = CMTime(value: Int64(second * 48_000 + 23), timescale: 48_000)
       try await reader.seekVideo(to: target)
-      try await reader.seekAudio(to: target)
+      try await reader.audio.seek(to: target)
       let frame = try #require(try await reader.nextPicture())
       #expect(TestMedia.syncLampIsLit(in: frame))
       #expect(frame.time <= target && frame.time + frame.duration > target)
-      let pcm = try #require(try await reader.nextAudioBuffer())
+      let pcm = try #require(try await reader.audio.nextBuffer())
       #expect(pcm.presentationTimeStamp == target)
       #expect(
         pcm.content.withContiguousStorageIfAvailable {

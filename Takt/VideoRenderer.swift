@@ -83,67 +83,88 @@ final class VideoRenderer {
     parameters.contents().storeBytes(of: values, as: PictureParameters.self)
   }
 
-  private func subtitleTexture(_ tile: SubtitleTile) throws -> any MTLTexture {
+  private func updateSubtitles(_ tiles: [SubtitleTile], transfer: VideoTransfer) throws {
+    // The previous draw has finished. Reuse matching allocations for animated captions.
+    while subtitleTextures.count > tiles.count {
+      resources.removeAllocation(subtitleTextures.removeLast())
+    }
+    let stride = MemoryLayout<SubtitleParameters>.stride
+    let length = tiles.count * stride
+    if let buffer = subtitleParameters, buffer.length != length {
+      resources.removeAllocation(buffer)
+      subtitleParameters = nil
+    }
+    guard !tiles.isEmpty else { return }
+    let buffer: any MTLBuffer
+    if let subtitleParameters {
+      buffer = subtitleParameters
+    } else {
+      guard let allocated = device.makeBuffer(length: length, options: .storageModeShared) else {
+        throw PlaybackError("Could not allocate subtitle parameters.")
+      }
+      resources.addAllocation(allocated)
+      subtitleParameters = allocated
+      buffer = allocated
+    }
+    for (index, tile) in tiles.enumerated() {
+      let texture = try subtitleTexture(for: tile, at: index)
+      tile.bytes.withUnsafeBytes {
+        texture.replace(
+          region: MTLRegionMake2D(0, 0, tile.width, tile.height), mipmapLevel: 0,
+          withBytes: $0.baseAddress!, bytesPerRow: tile.width * (tile.tint == nil ? 4 : 1))
+      }
+      let values = SubtitleParameters(
+        bounds: SIMD4(
+          Float(tile.bounds.minX), Float(tile.bounds.minY), Float(tile.bounds.width),
+          Float(tile.bounds.height)),
+        tint: tile.tint ?? [0, 0, 0, -1], transfer: transfer)
+      buffer.contents().storeBytes(
+        of: values, toByteOffset: index * stride, as: SubtitleParameters.self)
+    }
+  }
+
+  private func subtitleTexture(for tile: SubtitleTile, at index: Int) throws -> any MTLTexture {
+    let format: MTLPixelFormat = tile.tint == nil ? .bgra8Unorm : .r8Unorm
+    if index < subtitleTextures.count {
+      let texture = subtitleTextures[index]
+      if texture.width == tile.width, texture.height == tile.height, texture.pixelFormat == format {
+        return texture
+      }
+    }
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-      pixelFormat: tile.tint == nil ? .bgra8Unorm : .r8Unorm,
-      width: tile.width, height: tile.height, mipmapped: false)
+      pixelFormat: format, width: tile.width, height: tile.height, mipmapped: false)
     descriptor.storageMode = .shared
     descriptor.usage = .shaderRead
     guard let texture = device.makeTexture(descriptor: descriptor) else {
       throw PlaybackError("Could not allocate a subtitle texture.")
     }
-    tile.bytes.withUnsafeBytes {
-      texture.replace(
-        region: MTLRegionMake2D(0, 0, tile.width, tile.height), mipmapLevel: 0,
-        withBytes: $0.baseAddress!,
-        bytesPerRow: tile.width * (tile.tint == nil ? 4 : 1))
+    if index < subtitleTextures.count {
+      resources.removeAllocation(subtitleTextures[index])
+      subtitleTextures[index] = texture
+    } else {
+      subtitleTextures.append(texture)
     }
+    resources.addAllocation(texture)
     return texture
-  }
-
-  private func updateSubtitles(_ tiles: [SubtitleTile], transfer: VideoTransfer) throws {
-    for texture in subtitleTextures { resources.removeAllocation(texture) }
-    if let subtitleParameters { resources.removeAllocation(subtitleParameters) }
-    subtitleTextures = try tiles.map(subtitleTexture)
-    guard !tiles.isEmpty else {
-      subtitleParameters = nil
-      return
-    }
-    let values = tiles.map { tile in
-      SubtitleParameters(
-        bounds: SIMD4(
-          Float(tile.bounds.minX), Float(tile.bounds.minY), Float(tile.bounds.width),
-          Float(tile.bounds.height)),
-        tint: tile.tint ?? [0, 0, 0, -1], transfer: transfer)
-    }
-    guard
-      let buffer = values.withUnsafeBytes({ bytes in
-        device.makeBuffer(
-          bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
-      })
-    else { throw PlaybackError("Could not allocate subtitle parameters.") }
-    subtitleParameters = buffer
-    resources.addAllocation(buffer)
-    for texture in subtitleTextures { resources.addAllocation(texture) }
   }
 
   func draw(
     _ picture: VideoPicture?, newPicture: Bool, subtitles: [SubtitleTile]?,
-    on drawable: any CAMetalDrawable,
-    layer: CAMetalLayer,
-    onFailure: @escaping @MainActor (String) -> Void
+    drawable: any CAMetalDrawable, layer: CAMetalLayer, visibleRect: CGRect,
+    completion: @escaping @MainActor @Sendable (String?) -> Void
   ) throws {
     if newPicture { try updatePicture(picture) }
     if let subtitles {
       try updateSubtitles(subtitles, transfer: picture?.hdr?.transfer ?? VideoTransferSDR)
     }
-    let format = drawable.texture.pixelFormat
+    let target = drawable.texture
+    let format = target.pixelFormat
     let picturePipeline = try pipelines.pipeline(for: .picture, format: format)
     let subtitlePipeline =
       subtitleParameters == nil ? nil : try pipelines.pipeline(for: .subtitle, format: format)
     resources.commit()
     let pass = MTL4RenderPassDescriptor()
-    pass.colorAttachments[0].texture = drawable.texture
+    pass.colorAttachments[0].texture = target
     pass.colorAttachments[0].loadAction = .clear
     pass.colorAttachments[0].storeAction = .store
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
@@ -156,6 +177,13 @@ final class VideoRenderer {
       throw PlaybackError("Could not draw the video frame.")
     }
     if picture != nil {
+      // Scale the video and authored subtitle coordinates together. The drawable stays window-sized.
+      let width = Double(target.width) / visibleRect.width
+      let height = Double(target.height) / visibleRect.height
+      encoder.setViewport(
+        MTLViewport(
+          originX: -width * visibleRect.minX, originY: -height * visibleRect.minY,
+          width: width, height: height, znear: 0, zfar: 1))
       arguments.setAddress(parameters.gpuAddress, index: 0)
       for (index, plane) in planes.enumerated() {
         arguments.setTexture(plane.gpuResourceID, index: index)
@@ -184,7 +212,7 @@ final class VideoRenderer {
       let message = feedback.error?.localizedDescription
       Task { @MainActor in
         isDrawing = false
-        if let message { onFailure(message) }
+        completion(message)
       }
     }
     queue.waitForDrawable(drawable)

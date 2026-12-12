@@ -72,11 +72,11 @@ hdr_filter() {
          setparams=range=limited:color_primaries=bt2020:color_trc=${transfer}:colorspace=bt2020nc"
 }
 
-# Keep the encoded raster in landscape. The player applies the aperture and track rotation.
+# Use a single four-second GOP for thumbnail seeking. Keep the raster in landscape. The player applies the aperture and track rotation.
 mastering_display='G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,1)'
 encode -noautorotate -display_rotation 90 -i Orbit.mp4 -map 0:v -vf "$(hdr_filter smpte2084 573 721)" \
   -c:v libx265 -preset ultrafast -crf 18 -tag:v hvc1 \
-  -x265-params "pools=${threads}:log-level=error:keyint=25:master-display=${mastering_display}:max-cll=1000,400" Peak.mp4
+  -x265-params "pools=${threads}:log-level=error:keyint=100:scenecut=0:master-display=${mastering_display}:max-cll=1000,400" Peak.mp4
 # GPAC's minimal in-memory profile suffices for a track metadata edit.
 MP4Box -p=n -quiet -clap 1=1888,1,1062,1,0,1,0,1 Peak.mp4
 

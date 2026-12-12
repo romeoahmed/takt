@@ -30,9 +30,53 @@ struct SubtitleTests {
         #expect(tile.bytes.dropFirst(3).first == 255)
       }
       #expect(try tiles(2000) == nil)
+      let shifted = try #require(
+        try track.tiles(
+          at: 2000, size: CGSize(width: 640, height: 360),
+          picture: picture, refresh: true, bottomInset: 0.25))
+      let original = try #require(active.first)
+      let moved = try #require(shifted.first)
+      #expect(original.bounds.size == moved.bounds.size)
+      if stream.codec == "SubRip" {
+        #expect(abs((shifted.map(\.bounds.maxY).max() ?? 0) - 0.75) < 0.001)
+      } else {
+        #expect(moved.bounds == original.bounds)
+      }
       #expect(try tiles(3500)?.isEmpty == true)
       #expect(try tiles(1500)?.isEmpty == false)
     }
+  }
+
+  @Test func captionsAvoidOnlyTheOverlappingControlsInsideTheCrop() async throws {
+    let reader = MediaReader()
+    let info = try await reader.open(TestMedia.url("Orbit.mp4"))
+    let picture = try #require(try await reader.nextPicture())
+    let url = URL.temporaryDirectory.appending(path: UUID().uuidString + ".srt")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try """
+    1
+    00:00:00,000 --> 00:00:01,000
+    {\\an8}Above
+
+    2
+    00:00:01,000 --> 00:00:03,000
+    Below
+    """.write(to: url, atomically: true, encoding: .utf8)
+    let track = try await SubtitleTrack.load(.external(url), for: info)
+    let viewport = CGRect(x: 0.2, y: 0.3, width: 0.5, height: 0.5)
+    func bounds(_ ms: Int64, inset: CGFloat) throws -> CGRect {
+      let tiles = try #require(
+        try track.tiles(
+          at: ms, size: picture.displaySize, picture: picture,
+          refresh: true, viewport: viewport, bottomInset: inset))
+      return tiles.reduce(CGRect.null) { $0.union($1.bounds) }
+    }
+    let top = try bounds(500, inset: 0)
+    #expect(viewport.contains(top) && top.maxY < viewport.midY)
+    #expect(try bounds(500, inset: 0.25) == top)
+    let bottom = try bounds(2000, inset: 0.25)
+    #expect(abs(bottom.maxY - (viewport.maxY - 0.25 * viewport.height)) < 0.001)
+    #expect(try bounds(2000, inset: 0).height == bottom.height)
   }
 
   @Test func laysOutExternalSubtitlesInDisplayOrientation() async throws {

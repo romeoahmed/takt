@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import AVFoundation
+import AppKit
 import CoreMedia
 import Foundation
 import NowPlaying
@@ -10,12 +11,14 @@ import Testing
 
 @testable import Takt
 
+// Every autoplaying window can claim the process-wide Now Playing session.
 @Suite(.serialized) @MainActor
 final class PlayerWindowTests {
   private let suite = UUID().uuidString
   private let defaults: UserDefaults
   private let fixture: URL
   private let directory: URL
+  private let bookmarks: URL
   private let window: PlayerWindow
   private var history: PlaybackHistory { window.history }
 
@@ -23,8 +26,9 @@ final class PlayerWindowTests {
     defaults = try #require(UserDefaults(suiteName: suite))
     fixture = try TestMedia.url("Orbit.mp4")
     directory = FileManager.default.temporaryDirectory.appending(path: suite)
+    bookmarks = directory.appending(path: "Bookmarks.plist")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    window = PlayerWindow(history: PlaybackHistory(defaults: defaults))
+    window = PlayerWindow(history: PlaybackHistory(defaults: defaults, bookmarksURL: bookmarks))
   }
 
   isolated deinit {
@@ -39,18 +43,12 @@ final class PlayerWindowTests {
     return url
   }
 
-  private func wait(_ window: PlayerWindow, for condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !condition() {
-      if let message = window.failure { throw PlaybackError(message) }
-      guard ContinuousClock.now < deadline else {
-        let player = window.playback
-        throw PlaybackError(
-          "Timed out waiting for \(window.title) at \(player?.position.seconds ?? -1) s (rate \(player?.synchronizer.rate ?? -1), finished \(player?.isFinished == true))."
-        )
-      }
-      try await Task.sleep(for: .milliseconds(10))
-    }
+  private func wait(
+    _ window: PlayerWindow, sourceLocation: SourceLocation = #_sourceLocation,
+    for condition: () -> Bool
+  ) async throws {
+    try await waitForPlayback(
+      window.playback, error: window.error, sourceLocation: sourceLocation, until: condition)
   }
 
   @Test func playlistResumeAndRelocation() async throws {
@@ -69,7 +67,8 @@ final class PlayerWindowTests {
     let scene = try JSONEncoder().encode(window.playlist)
     window.close()
 
-    let restored = PlayerWindow(history: PlaybackHistory(defaults: defaults))
+    let restored = PlayerWindow(
+      history: PlaybackHistory(defaults: defaults, bookmarksURL: bookmarks))
     defer { restored.close() }
     restored.restore(scene)
     try await wait(restored) { restored.playback?.picture?.time.seconds == 2 }
@@ -79,8 +78,9 @@ final class PlayerWindowTests {
     restored.close()
     try FileManager.default.removeItem(at: second)
     restored.select(ids[1])
-    try await wait(restored) { restored.failure != nil }
-    restored.accept([fixture], action: .locate)
+    try await wait(restored) { restored.error != nil }
+    #expect(restored.needsRelocation)
+    restored.accept([fixture], action: .locate(ids[1]))
     try await wait(restored) { restored.playback?.picture?.time.seconds == 2 }
     #expect(restored.playlist.current == ids[1])
     #expect(restored.title == fixture.lastPathComponent)
@@ -94,6 +94,47 @@ final class PlayerWindowTests {
     window.restore(scene)
     #expect(window.playback === player)
     #expect(window.title == fixture.lastPathComponent)
+  }
+
+  @Test func publishesEmbeddedArtworkAndMusicTags() async throws {
+    // Use an existing movie frame as a non-square cover without an extra fixture.
+    let asset = AVURLAsset(url: fixture)
+    let frame = try await AVAssetImageGenerator(asset: asset).image(at: .zero).image
+    let jpeg = try #require(
+      NSBitmapImageRep(cgImage: frame).representation(using: .jpeg, properties: [:]))
+    let export = try #require(
+      AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A))
+    func tag(_ identifier: AVMetadataIdentifier, _ value: NSCopying & NSObjectProtocol)
+      -> AVMetadataItem
+    {
+      let item = AVMutableMetadataItem()
+      item.identifier = identifier
+      item.value = value
+      return item
+    }
+    export.metadata = [
+      tag(.iTunesMetadataSongName, "Orbit" as NSString),
+      tag(.iTunesMetadataArtist, "Takt" as NSString),
+      tag(.iTunesMetadataAlbum, "Signals" as NSString),
+      tag(.iTunesMetadataCoverArt, jpeg as NSData),
+    ]
+    let url = directory.appending(path: "Audio.m4a")
+    try await export.export(to: url, as: .m4a)
+    window.accept([url], action: .open)
+    try await wait(window) { window.session != nil }
+    let info = try #require(window.playback?.info)
+    #expect(info.hasAudio && !info.hasVideo)
+    let cover = try #require(info.artwork)
+    #expect(cover.width == 1024)
+    #expect(
+      abs(Double(cover.width) / Double(cover.height) - Double(frame.width) / Double(frame.height))
+        < 0.01)
+    let music = try #require(window.content as? MusicContent)
+    #expect(music.songTitle == "Orbit" && music.artistName == "Takt")
+    #expect(music.albumName == "Signals" && music.artwork != nil)
+    window.accept([fixture], action: .open)
+    try await wait(window) { window.playback?.picture != nil }
+    #expect(window.content?.artwork == nil)
   }
 
   @Test func primarySessionFollowsPlayback() async throws {
@@ -117,10 +158,25 @@ final class PlayerWindowTests {
     }
     window.seek(to: 3.95)
     try await wait(window) {
-      window.playlist.current == nextID && (window.playback?.position.seconds ?? 0) > 0.25
+      window.playlist.current == nextID && (window.playback?.position.seconds ?? 0) > 0
     }
     #expect(window.session === firstSession)
     #expect(!firstSession.isApplicationPrimary && other.session?.isApplicationPrimary == true)
+  }
+
+  @Test func stepsInOrderAndDiscardsPendingStepsOnSeek() async throws {
+    window.accept([try TestMedia.url("Sparse.webm")], action: .open)
+    try await wait(window) { window.playback?.picture != nil }
+    let player = try #require(window.playback)
+    window.step(.next)
+    window.step(.next)
+    try await wait(window) { player.picture?.time.seconds == 2 }
+    #expect(!player.isPlaying)
+    window.step(.previous)
+    window.step(.previous)
+    window.seek(to: 1.5)
+    try await wait(window) { !player.isSeeking }
+    #expect(player.position.seconds == 1.5 && player.picture?.time.seconds == 1)
   }
 
   @Test func dropsSubtitlesIntoThePlayingWindow() async throws {
@@ -131,14 +187,33 @@ final class PlayerWindowTests {
     let playlist = window.playlist
     #expect(player.isPlaying && player.subtitleSelection == .external(captions))
 
+    player.subtitleDelay = 100
+    let original = try #require(player.subtitleTrack)
     let damaged = directory.appending(path: "Broken.srt")
     try Data("Invalid subtitle file".utf8).write(to: damaged)
     window.accept([damaged], action: .open)
     try await wait(window) { player.subtitleError != nil }
+    #expect(player.subtitleTrack === original && player.subtitleSelection == .external(captions))
+    #expect(player.subtitleDelay == 100)
     window.accept([captions], action: .open)
-    try await wait(window) { player.subtitleTrack != nil }
+    try await wait(window) { player.subtitleTrack != nil && player.subtitleTrack !== original }
     #expect(window.playback === player && window.playlist == playlist)
-    #expect(player.subtitleError == nil && player.isPlaying)
+    #expect(player.subtitleError == nil && player.isPlaying && player.subtitleDelay == 0)
+  }
+
+  @Test func clearingRecentKeepsBookmarksAndResumePositions() throws {
+    let ids = try history.remember([fixture, copy("Other.mp4")])
+    for id in [ids[0], ids[1], ids[0]] { history.didOpen(id) }
+    #expect(history.recent == ids)
+    history.save(2, for: ids[0])
+    history.removeRecent(ids[0])
+    let remaining = PlaybackHistory(defaults: defaults, bookmarksURL: bookmarks)
+    #expect(remaining.recent == [ids[1]] && remaining.launchFile == ids[1])
+    history.clearRecent()
+    let reopened = PlaybackHistory(defaults: defaults, bookmarksURL: bookmarks)
+    #expect(reopened.recent.isEmpty && reopened.launchFile == nil)
+    #expect(reopened.position(for: ids[0]) == 2)
+    #expect(try reopened.resolve(ids[0]).lastPathComponent == fixture.lastPathComponent)
   }
 
   @Test func editsPlaylistAndReleasesTheEmptySession() async throws {

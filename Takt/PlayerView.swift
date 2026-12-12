@@ -6,18 +6,6 @@ import AppKit
 import CoreMedia
 import SwiftUI
 
-func mediaTimeLabel(_ seconds: Double) -> String {
-  guard seconds.isFinite else { return "—" }
-  return Duration.seconds(seconds.rounded(.down)).formatted(
-    .time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond))
-}
-
-func spokenMediaTime(_ seconds: Double) -> String {
-  guard seconds.isFinite else { return String(localized: "Unknown") }
-  return Duration.seconds(seconds.rounded(.down)).formatted(
-    .units(allowed: [.hours, .minutes, .seconds], width: .wide))
-}
-
 extension Playback {
   var playPauseAction: (title: LocalizedStringResource, symbol: String) {
     if isFinished {
@@ -30,263 +18,287 @@ extension Playback {
   }
 }
 
-private enum PlayerFocus { case canvas, play, timeline, volume }
+enum PlayerFocus { case canvas, play, timeline, volume }
 
 struct PlayerView: View {
   let window: PlayerWindow
   let playback: Playback
+  private var display: WindowPresentation { window.presentation }
   private var hasVideo: Bool { playback.info?.hasVideo == true }
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.controlActiveState) private var activeState
   @FocusState private var focus: PlayerFocus?
   @State private var isIdle = false
   @State private var lastActivity = ContinuousClock.now
   @State private var isHoveringControls = false
-  @State private var isMenuTracking = false
+  @State private var pointerInside = false
+  @State private var menuTracking = false
+  @State private var controlsHeight: CGFloat = 0
   @State private var showsVolume = false
-  @State private var scrubPosition: Double?
 
   private var showsControls: Bool {
-    !hasVideo || !playback.isPlaying || !isIdle || isHoveringControls || isMenuTracking
-      || showsVolume
-      || scrubPosition != nil || (focus != nil && focus != .canvas) || voiceOver
+    !hasVideo || playback.isFinished || !isIdle || isHoveringControls || menuTracking || showsVolume
+      || playback.isScrubbing || (focus != nil && focus != .canvas) || voiceOver
+  }
+
+  private var hidesChrome: Bool {
+    playback.isPlaying && !showsControls && window.sidebarVisibility == .detailOnly
+      && !display.inspector
+  }
+
+  private var content: some View {
+    GeometryReader { geometry in
+      ZStack(alignment: .bottom) {
+        canvas(size: geometry.size)
+          .contentShape(Rectangle()).focusable().focusEffectDisabled()
+          .focused($focus, equals: .canvas)
+          .onTapGesture(count: 2) {
+            guard hasVideo else { return }
+            display.toggleFullScreen()
+          }
+          .onTapGesture {
+            focus = .canvas
+            revealControls()
+          }
+          .onKeyPress(phases: [.down, .repeat], action: keyPressed)
+          .contextMenu { PlaybackContextMenu(window: window, player: playback) }
+        // Remove the timeline's clock dependency while the player is idle.
+        Group {
+          if playback.info != nil && showsControls {
+            PlaybackControls(
+              window: window, player: playback, focus: $focus,
+              showsVolume: $showsVolume
+            )
+            .environment(\.colorScheme, hasVideo ? .dark : colorScheme)
+            .onHover {
+              isHoveringControls = $0
+              revealControls()
+            }
+            .transition(.opacity)
+            .padding(.horizontal, 16).padding(.bottom, geometry.size.width > 900 ? 24 : 16)
+            .frame(maxWidth: hasVideo ? 1000 : 580)
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.height
+            } action: {
+              controlsHeight = $0
+            }
+          }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showsControls)
+      }
+      .frame(width: geometry.size.width, height: geometry.size.height)
+      .overlay(alignment: .topLeading) {
+        if let stats = playback.statistics {
+          PlaybackHUD(player: playback, window: display.host, statistics: stats)
+            .padding(16).padding(.top, 40)
+        }
+      }
+      .overlay(alignment: .top) { feedback.padding(.top, 58) }
+      .onGeometryChange(for: CGSize.self) {
+        $0.size
+      } action: {
+        display.canvasSize = $0
+      }
+    }
+    .background { if hasVideo { Color.black } }
+    .ignoresSafeArea(.container, edges: hasVideo ? .top : [])
+  }
+
+  private var openingSize: CGSize? {
+    guard window.shouldFitOnOpen, display.host != nil, display.canvasSize.width > 0 else {
+      return nil
+    }
+    return playback.openingSize
+  }
+
+  private var interactiveContent: some View {
+    content
+      .onKeyPress(.escape) {
+        if showsVolume {
+          showsVolume = false
+        } else if display.isExpanded {
+          display.toggleFullScreen()
+        } else {
+          return .ignored
+        }
+        return .handled
+      }
+      .onContinuousHover { phase in
+        if case .active = phase {
+          pointerInside = true
+          revealControls()
+        } else {
+          pointerInside = false
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) {
+        _ in
+        if display.host?.isKeyWindow == true { menuTracking = true }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) {
+        _ in
+        if menuTracking {
+          menuTracking = false
+          revealControls()
+        }
+      }
+      .defaultFocus($focus, .canvas)
+      .onAppear { if window.sidebarVisibility == .detailOnly { focus = .canvas } }
+      .onDisappear {
+        window.hidesWindowChrome = false
+      }
+      // Only an explicit open sizes the window. Restoration, playlist navigation
+      // and subsequent resolution changes preserve the user's layout.
+      .onChange(of: openingSize, initial: true) { _, size in
+        guard let size else { return }
+        window.shouldFitOnOpen = false
+        display.fitWindow(to: size, opening: true)
+      }
+      .onChange(of: playback.id) {
+        showsVolume = false
+        revealControls()
+      }
+      .onChange(of: playback.isPlaying) { revealControls() }
+      .onChange(of: display.isExpanded) { revealControls() }
+      .onChange(of: activeState) { revealControls() }
+      .onChange(of: hidesChrome) { _, hidden in
+        window.hidesWindowChrome = hidden
+        if pointerInside && display.host?.isKeyWindow == true {
+          NSCursor.setHiddenUntilMouseMoves(hidden)
+        }
+      }
+      .task(id: hasVideo && !isIdle) {
+        guard hasVideo && !isIdle else { return }
+        while !Task.isCancelled {
+          do {
+            try await Task.sleep(until: lastActivity.advanced(by: .seconds(3)), clock: .continuous)
+          } catch { return }
+          if ContinuousClock.now - lastActivity >= .seconds(3) {
+            isIdle = true
+            return
+          }
+        }
+      }
   }
 
   var body: some View {
-    ZStack(alignment: .bottom) {
-      canvas
-        .contentShape(Rectangle())
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focus, equals: .canvas)
-        .onTapGesture {
-          focus = .canvas
-          revealControls()
+    interactiveContent
+      .onChange(of: playback.speed) {
+        window.notify("\(playback.speed.formatted())×", symbol: "speedometer")
+      }
+      .onChange(of: playback.volume.level) {
+        if !showsVolume {
+          window.notify(
+            playback.volume.isMuted
+              ? "Muted" : playback.volume.level.formatted(.percent.precision(.fractionLength(0))),
+            symbol: playback.volume.isMuted ? "speaker.slash.fill" : "speaker.wave.3.fill",
+            level: playback.volume.level)
         }
-        .onKeyPress(.tab) {
-          guard !showsControls else { return .ignored }
-          revealControls()
-          focus = .play
-          return .handled
+      }
+      .onChange(of: playback.subtitleSelection) {
+        window.notify(playback.subtitleLabel, symbol: "captions.bubble")
+      }
+      .onChange(of: playback.info?.audioTrack?.id) { old, _ in
+        if old != nil, let audio = playback.info?.audioTrack {
+          window.notify(audio.label, symbol: "waveform")
         }
-        .onKeyPress(.space) {
-          window.togglePlayPause()
-          revealControls()
-          return .handled
-        }
-        .onKeyPress(.leftArrow) {
-          window.skip(by: -5)
-          revealControls()
-          return .handled
-        }
-        .onKeyPress(.rightArrow) {
-          window.skip(by: 5)
-          revealControls()
-          return .handled
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { if hasVideo { Color.black } }
+      }
+      .onChange(of: display.zoom) {
+        window.notify(
+          Double(display.zoom).formatted(.percent.precision(.fractionLength(0))),
+          symbol: "magnifyingglass")
+      }
+      .onChange(of: display.scale) { window.notify(display.scale.rawValue, symbol: "aspectratio") }
+  }
 
-      if playback.info != nil {
-        TransportBar(
-          window: window, playback: playback, focus: $focus, scrubPosition: $scrubPosition,
-          showsVolume: $showsVolume
-        )
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .glassEffect(hasVideo ? .regular.tint(.black.opacity(0.7)) : .regular, in: .capsule)
-        .environment(\.colorScheme, hasVideo ? .dark : colorScheme)
-        .onHover {
-          isHoveringControls = $0
-          revealControls()
+  @ViewBuilder private var feedback: some View {
+    if let notice = window.notice {
+      HStack(spacing: 8) {
+        Image(systemName: notice.symbol, variableValue: notice.level.map(Double.init))
+        if let level = notice.level {
+          ProgressView(value: level).progressViewStyle(.linear).frame(width: 78)
+            .tint(.primary).accessibilityHidden(true)
         }
-        .opacity(showsControls ? 1 : 0)
-        .allowsHitTesting(showsControls)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: showsControls)
-        .padding(12).frame(maxWidth: hasVideo ? 680 : 540)
+        Text(notice.text)
       }
-    }
-    .onKeyPress(.escape) {
-      if showsVolume {
-        showsVolume = false
-        return .handled
-      }
-      guard focus == .canvas, let window = NSApp.keyWindow, window.styleMask.contains(.fullScreen)
-      else { return .ignored }
-      window.toggleFullScreen(nil)
-      return .handled
-    }
-    .onContinuousHover { if case .active = $0 { revealControls() } }
-    .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) {
-      _ in isMenuTracking = true
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
-      isMenuTracking = false
-      revealControls()
-    }
-    .defaultFocus($focus, .canvas)
-    .onAppear { if window.sidebarVisibility == .detailOnly { focus = .canvas } }
-    .onChange(of: playback.id) {
-      scrubPosition = nil
-      showsVolume = false
-      revealControls()
-    }
-    .onChange(of: playback.isPlaying) { revealControls() }
-    .task(id: playback.isPlaying && hasVideo && !isIdle) {
-      guard playback.isPlaying && hasVideo && !isIdle else { return }
-      while !Task.isCancelled {
+      .font(.callout.weight(.medium)).lineLimit(2)
+      .padding(.horizontal, 16).padding(.vertical, 10)
+      .glassEffect(hasVideo ? .videoControls : .regular, in: .capsule)
+      .environment(\.colorScheme, hasVideo ? .dark : colorScheme)
+      .allowsHitTesting(false)
+      .task(id: notice.id) {
         do {
-          try await Task.sleep(until: lastActivity.advanced(by: .seconds(3)), clock: .continuous)
+          try await Task.sleep(for: .milliseconds(notice.text.count > 25 ? 2200 : 1050))
         } catch { return }
-        if ContinuousClock.now - lastActivity >= .seconds(3) {
-          isIdle = true
-          return
-        }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { window.notice = nil }
       }
     }
   }
 
-  private var canvas: some View {
-    // Keep one focus target as a selection moves from loading to audio or video.
+  @ViewBuilder private func canvas(size: CGSize) -> some View {
     ZStack {
-      if playback.info == nil {
-        ProgressView("Opening file…")
-      } else if hasVideo {
-        VideoView(playback: playback)
+      if let info = playback.info {
+        if info.hasVideo {
+          VideoCanvas(
+            player: playback, window: window, size: size,
+            controlsHeight: showsControls ? controlsHeight : 0
+          )
           .id(playback.id)
-          .aspectRatio(playback.displaySize, contentMode: .fit)
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel("Video")
-          .accessibilityIdentifier("videoPicture")
+        } else {
+          AudioCanvas(title: info.title ?? window.title, byline: info.byline, artwork: info.artwork)
+            .padding(.bottom, controlsHeight)
+        }
       } else {
-        AudioDetails(title: window.title, cover: window.cover)
-          .frame(maxWidth: 540).padding(.bottom, 60)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ProgressView("Opening file…")
       }
+    }.frame(width: size.width, height: size.height)
+  }
+
+  private func keyPressed(_ press: KeyPress) -> KeyPress.Result {
+    guard focus == .canvas, press.modifiers.intersection([.command, .option, .control]).isEmpty
+    else { return .ignored }
+    let delta: Double = press.modifiers.contains(.shift) ? 30 : 5
+    switch press.key {
+    case .tab where !showsControls:
+      revealControls()
+      focus = .play
+    case .space: window.togglePlayPause()
+    case .leftArrow: window.skip(by: -delta)
+    case .rightArrow: window.skip(by: delta)
+    case .upArrow, .downArrow:
+      guard playback.info?.hasAudio == true else { return .ignored }
+      playback.volume.level = min(
+        1, max(0, playback.volume.level + (press.key == .upArrow ? 0.05 : -0.05)))
+    case "m":
+      guard playback.info?.hasAudio == true else { return .ignored }
+      playback.volume.isMuted.toggle()
+    case "[", "]":
+      let steps = Playback.speeds
+      if let index = steps.firstIndex(of: playback.speed) {
+        playback.speed = steps[min(steps.count - 1, max(0, index + (press.key == "[" ? -1 : 1)))]
+      }
+    case "\\": playback.speed = 1
+    case ".", ",": window.step(press.key == "." ? .next : .previous)
+    case "a":
+      if let info = playback.info,
+        let index = info.audioTracks.firstIndex(where: { $0.id == info.audioTrack?.id })
+      {
+        playback.selectAudio(info.audioTracks[(index + 1) % info.audioTracks.count].id)
+      }
+    case "s":
+      let options = (playback.info?.subtitleTracks ?? []).map { SubtitleSelection.embedded($0.id) }
+      let next =
+        playback.subtitleSelection.flatMap { options.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+      playback.selectSubtitle(next < options.count ? options[next] : nil)
+    default: return .ignored
     }
+    return .handled
   }
 
   private func revealControls() {
     lastActivity = .now
     isIdle = false
-  }
-}
-
-private struct AudioDetails: View {
-  let title: String
-  let cover: NSImage?
-
-  var body: some View {
-    VStack(spacing: 10) {
-      Group {
-        if let cover {
-          Image(nsImage: cover).resizable().scaledToFit().frame(maxHeight: 140)
-        } else {
-          Image(systemName: "waveform").font(.largeTitle).foregroundStyle(.secondary)
-        }
-      }.accessibilityHidden(true)
-      Text(title).font(.title3).multilineTextAlignment(.center).lineLimit(2)
-    }
-  }
-}
-
-#Preview("Audio without artwork", traits: .fixedLayout(width: 340, height: 200)) {
-  AudioDetails(
-    title: "Piano Concerto No. 3 in D Minor, Op. 30 — I. Allegro ma non tanto.m4a", cover: nil)
-}
-
-private struct TransportBar: View {
-  let window: PlayerWindow
-  @Bindable var playback: Playback
-  @FocusState.Binding var focus: PlayerFocus?
-  @Binding var scrubPosition: Double?
-  @Binding var showsVolume: Bool
-
-  var body: some View {
-    let end = playback.duration.seconds
-    let range = 0...max(0.001, end)
-    let current = min(max(0, scrubPosition ?? playback.position.seconds), range.upperBound)
-    return HStack(spacing: 10) {
-      iconButton(
-        playback.playPauseAction.title, systemImage: playback.playPauseAction.symbol
-      ) {
-        window.togglePlayPause()
-      }
-      .focused($focus, equals: .play)
-      timeLabel("Elapsed time", seconds: current)
-        .accessibilityIdentifier("elapsedTime")
-      Slider(
-        value: Binding(
-          get: { current },
-          set: { value in
-            // A drag seeks on release. Keyboard adjustments arrive as individual values.
-            if scrubPosition != nil { scrubPosition = value } else { window.seek(to: value) }
-          }), in: range
-      ) {
-        Text("Playback position")
-      } onEditingChanged: { editing in
-        if editing {
-          scrubPosition = current
-        } else if let target = scrubPosition {
-          scrubPosition = nil
-          window.seek(to: target)
-        }
-      }
-      .labelsHidden()
-      .focused($focus, equals: .timeline)
-      .accessibilityValue(spokenMediaTime(current))
-      .accessibilityAdjustableAction { direction in
-        switch direction {
-        case .increment: window.skip(by: 5)
-        case .decrement: window.skip(by: -5)
-        @unknown default: break
-        }
-      }
-      .accessibilityIdentifier("playbackPosition")
-      timeLabel("Duration", seconds: end)
-      if playback.info?.hasAudio == true {
-        let speaker = playback.volume.isMuted ? "speaker.slash.fill" : "speaker.wave.3.fill"
-        let level = Double(playback.volume.level)
-        iconButton("Volume", systemImage: speaker, variableValue: level) {
-          showsVolume.toggle()
-        }.focused($focus, equals: .volume)
-          .popover(isPresented: $showsVolume) {
-            HStack {
-              iconButton(
-                playback.volume.isMuted ? "Unmute" : "Mute", systemImage: speaker,
-                variableValue: level
-              ) {
-                playback.volume.isMuted.toggle()
-              }
-              Slider(value: $playback.volume.level, in: 0...1) { Text("Volume") }.labelsHidden()
-            }.padding().frame(width: 190)
-          }
-      }
-    }
-    .labelStyle(.iconOnly).buttonStyle(.borderless).monospacedDigit()
-  }
-
-  private func timeLabel(_ label: LocalizedStringResource, seconds: Double) -> some View {
-    Text(mediaTimeLabel(seconds))
-      .fontWeight(.medium)
-      .accessibilityLabel(Text(label)).accessibilityValue(spokenMediaTime(seconds))
-  }
-
-  private func iconButton(
-    _ title: LocalizedStringResource, systemImage: String, variableValue: Double? = nil,
-    action: @escaping () -> Void
-  )
-    -> some View
-  {
-    Button(action: action) {
-      Label {
-        Text(title)
-      } icon: {
-        Image(systemName: systemImage, variableValue: variableValue)
-      }
-      .frame(minWidth: 28, minHeight: 28)
-      .contentShape(Rectangle())
-    }
-    .help(Text(title))
   }
 }

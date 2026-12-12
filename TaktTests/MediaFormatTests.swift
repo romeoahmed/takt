@@ -22,16 +22,15 @@ struct MediaFormatTests {
     #expect(abs(target.seconds - 2) < 0.02)
     try await reader.seekVideo(to: target)
     let frame = try #require(try await reader.nextPicture())
-    #expect(
-      frame.isHardwareDecoded == (useHardware && VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1))
-    )
+    let hardware = useHardware && VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+    #expect(frame.decoder == (hardware ? .videoToolbox : .dav1d))
     #expect(frame.time <= target && target < frame.time + frame.duration)
 
     for (track, frequencies) in zip(info.audioTracks.reversed(), [[880.0, 660.0], [440.0]]) {
-      try await reader.seekAudio(to: target, trackID: track.id)
+      try await reader.audio.seek(to: target, trackID: track.id)
       var samples: [Float] = []
       while samples.count < 2048 * frequencies.count {
-        let pcm = try #require(try await reader.nextAudioBuffer())
+        let pcm = try #require(try await reader.audio.nextBuffer())
         if samples.isEmpty { #expect(abs((pcm.presentationTimeStamp - target).seconds) < 0.001) }
         let count = try #require(
           pcm.content.withContiguousStorageIfAvailable { bytes in
@@ -59,9 +58,9 @@ struct MediaFormatTests {
     _ = try await reader.open(TestMedia.url(name))
     let target = CMTime(value: 1, timescale: 1)
     try await reader.seekVideo(to: target)
-    try await reader.seekAudio(to: target)
+    try await reader.audio.seek(to: target)
     let picture = try #require(try await reader.nextPicture())
-    let pcm = try #require(try await reader.nextAudioBuffer())
+    let pcm = try #require(try await reader.audio.nextBuffer())
     #expect(picture.time <= target && target < picture.time + picture.duration)
     #expect(abs((pcm.presentationTimeStamp - target).seconds) < 0.001)
   }
@@ -71,11 +70,20 @@ struct MediaFormatTests {
     _ = try await reader.open(TestMedia.url("Sparse.webm"))
     let target = CMTime(value: 1, timescale: 1)
     try await reader.seekVideo(to: target)
-    try await reader.seekAudio(to: target)
+    try await reader.audio.seek(to: target)
     let picture = try #require(try await reader.nextPicture())
-    #expect(picture.isTenBit && picture.time == target)
-    let pcm = try #require(try await reader.nextAudioBuffer())
+    #expect(picture.decoder == .dav1d && picture.isTenBit && picture.time == target)
+    let pcm = try #require(try await reader.audio.nextBuffer())
     #expect(pcm.presentationTimeStamp == target)
+  }
+
+  @Test func codecLevelsUseEachFormatsNumbering() {
+    #expect(MediaInput.level(0, codec: AV_CODEC_ID_AV1) == "2.0")
+    #expect(MediaInput.level(23, codec: AV_CODEC_ID_AV1) == "7.3")
+    #expect(MediaInput.level(31, codec: AV_CODEC_ID_AV1) == nil)
+    #expect(MediaInput.level(AV_LEVEL_UNKNOWN, codec: AV_CODEC_ID_HEVC) == nil)
+    #expect(MediaInput.level(120, codec: AV_CODEC_ID_HEVC) == "4.0")
+    #expect(MediaInput.level(40, codec: AV_CODEC_ID_H264) == "4.0")
   }
 
   @Test func rejectsInvalidTimeBases() {
@@ -104,7 +112,13 @@ struct MediaFormatTests {
         0x8A, 0x48, 0x39, 0x08, 0x3D, 0x13, 0x40, 0x42,  // Red and white point.
         0x00, 0x98, 0x96, 0x80, 0x00, 0x00, 0x00, 0x01,  // Maximum and minimum luminance.
       ])
-      #expect(picture.hdr == .pq(masteringDisplay: display, contentLight: Data([3, 232, 1, 144])))
+      guard case .pq(let mastering, let light) = picture.hdr else {
+        Issue.record("Expected a PQ video")
+        return
+      }
+      #expect(mastering?.data == display)
+      #expect(light?.data == Data([3, 232, 1, 144]))
+      #expect(mastering?.maximum == 10_000_000 && mastering?.minimum == 1)
       expectedCodes = [64, 283, 573, 721]
     } else {
       #expect(picture.hdr == .hlg)

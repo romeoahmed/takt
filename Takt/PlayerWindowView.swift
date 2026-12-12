@@ -11,7 +11,8 @@ struct PlayerWindowView: View {
   @Binding private var openRequest: UUID?
   @State private var window: PlayerWindow
   @SceneStorage("playlist") private var storedPlaylist: Data?
-  @State private var showingInspector = false
+  @Environment(\.openWindow) private var openWindow
+  @State private var previousLayout: (NavigationSplitViewVisibility, Bool)?
   @State private var isDropTargeted = false
 
   init(history: PlaybackHistory, openRequest: Binding<UUID?>) {
@@ -21,6 +22,8 @@ struct PlayerWindowView: View {
 
   var body: some View {
     @Bindable var window = window
+    @Bindable var presentation = window.presentation
+    let hasVideo = window.playback?.info?.hasVideo == true
     NavigationSplitView(columnVisibility: $window.sidebarVisibility) {
       List(
         selection: Binding(
@@ -33,46 +36,109 @@ struct PlayerWindowView: View {
           Text(window.history.files[id]?.name ?? "Missing File")
             .lineLimit(1)
             .tag(id)
-            .contextMenu { Button("Remove from Playlist") { window.remove(id) } }
+            .contextMenu {
+              Button("Play") { window.select(id) }
+              Button("Open in New Window") { openWindow(value: id) }
+              Button("Reveal in Finder") { window.reveal(id) }
+              Button("Locate File…") { window.showPanel(.locate(id)) }
+              Divider()
+              Button("Remove from Playlist", role: .destructive) { window.remove(id) }
+            }
         }
         .onMove(perform: window.move)
       }
       .onDeleteCommand { if let id = window.playlist.current { window.remove(id) } }
       .navigationTitle("Playlist")
       .toolbar {
-        Button("Add Files…", systemImage: "plus") { window.showPanel(.append) }
+        if window.sidebarVisibility != .detailOnly {
+          Button("Add Files…", systemImage: "plus") { window.showPanel(.append) }
+        }
       }
       .navigationSplitViewColumnWidth(min: 140, ideal: 200, max: 300)
     } detail: {
       Group {
-        if let error = window.failure {
+        if let error = window.error {
           ContentUnavailableView {
             Label("Couldn’t Open File", systemImage: "exclamationmark.triangle")
           } description: {
-            Text(error)
+            Text(error.localizedDescription).textSelection(.enabled)
           } actions: {
-            if window.playlist.current != nil {
-              Button("Locate File…") { window.showPanel(.locate) }
+            if window.needsRelocation, let id = window.playlist.current {
+              Button(window.needsPermission ? "Choose File Again…" : "Locate File…") {
+                window.showPanel(.locate(id))
+              }
             }
-            openButton
+            Button("Open Another File…") { window.showPanel(.open) }
+            if !window.needsRelocation && !presentation.inspector {
+              Button("Show Details") { presentation.inspector = true }
+            }
           }
         } else if let playback = window.playback {
           PlayerView(window: window, playback: playback)
         } else {
-          openButton
+          WelcomeView(window: window)
         }
       }
-      .frame(minWidth: 340, maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
+      .frame(
+        minWidth: WindowPresentation.minimumCanvas.width, maxWidth: .infinity,
+        minHeight: WindowPresentation.minimumCanvas.height, maxHeight: .infinity
+      )
       .contentShape(Rectangle())
       .navigationTitle(window.title)
+      .toolbar(removing: hasVideo ? .title : nil)
       .toolbar {
-        Button("File Details", systemImage: "sidebar.trailing") { showingInspector.toggle() }
-          .help("Show or hide file details")
+        if hasVideo {
+          // The transparent toolbar can sit over a white frame. Keep the window's
+          // semantic title and give its visible label a stable contrast surface.
+          ToolbarItem(placement: .navigation) {
+            Text(window.title).font(.headline).lineLimit(1).truncationMode(.middle)
+              .foregroundStyle(.white).help(window.title)
+              .frame(maxWidth: min(320, presentation.canvasSize.width / 3))
+              .fixedSize(horizontal: true, vertical: false)
+              .padding(.horizontal, 12).padding(.vertical, 8)
+              .glassEffect(.regular.tint(.black.opacity(0.72)), in: .capsule)
+              .environment(\.colorScheme, .dark)
+          }.sharedBackgroundVisibility(.hidden).visibilityPriority(.low)
+        }
+        ToolbarSpacer(.flexible)
+        ToolbarItem(placement: .primaryAction) {
+          Button("File Details", systemImage: "info.circle") { presentation.inspector.toggle() }
+            .help("Show or hide file details")
+        }
       }
-      .inspector(isPresented: $showingInspector) {
-        fileDetails.inspectorColumnWidth(min: 200, ideal: 240, max: 320)
+      .inspector(isPresented: $presentation.inspector) {
+        MediaInspector(window: window).inspectorColumnWidth(min: 245, ideal: 300, max: 440)
       }
     }
+    .background(WindowHost(presentation: presentation))
+    .windowToolbarFullScreenVisibility(.onHover)
+    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    .toolbarVisibility(
+      window.hidesWindowChrome || presentation.borderless ? .hidden : .automatic,
+      for: .windowToolbar
+    )
+    .onChange(of: window.hidesWindowChrome) { presentation.hideChrome(window.hidesWindowChrome) }
+    .onChange(
+      of: window.error != nil || window.playback == nil
+        || window.playback?.info?.hasVideo == false
+    ) {
+      _, unavailable in
+      if unavailable && presentation.borderless { presentation.toggleBorderless() }
+    }
+    .onChange(of: presentation.isExpanded) { _, entering in
+      if entering {
+        previousLayout = (window.sidebarVisibility, presentation.inspector)
+        window.sidebarVisibility = .detailOnly
+        presentation.inspector = false
+      } else if let previousLayout {
+        window.sidebarVisibility = previousLayout.0
+        presentation.inspector = previousLayout.1
+        self.previousLayout = nil
+      }
+      presentation.updateLevel()
+      presentation.hideChrome(window.hidesWindowChrome)
+    }
+    .sheet(isPresented: $window.showsTimeEntry) { TimeEntry(window: window) }
     .focusedSceneValue(\.playerWindow, window)
     .onOpenURL { url in window.accept([url], action: .open) }
     .overlay {
@@ -115,12 +181,16 @@ struct PlayerWindowView: View {
         get: { window.playback?.subtitleError != nil },
         set: { if !$0 { window.playback?.subtitleError = nil } })
     ) {
-      Button("OK") {}
+      Button("Choose Another Subtitle File…") { window.showPanel(.subtitle) }
+      Button("Cancel", role: .cancel) {}
     } message: {
       Text(window.playback?.subtitleError ?? "")
     }
     .onAppear {
-      if openRequest != nil {
+      if let id = openRequest, window.history.files[id] != nil {
+        openRequest = nil
+        window.openRecent(id)
+      } else if openRequest != nil {
         openRequest = nil
         window.showPanel(.open)
       } else {
@@ -131,35 +201,68 @@ struct PlayerWindowView: View {
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) {
       _ in window.savePlayingPosition()
     }
-    .onDisappear { window.close() }
-  }
-
-  @ViewBuilder private var fileDetails: some View {
-    if let playback = window.playback, let info = playback.info {
-      Form {
-        LabeledContent("File", value: window.title)
-        LabeledContent("Duration", value: mediaTimeLabel(playback.duration.seconds))
-          .accessibilityValue(spokenMediaTime(playback.duration.seconds))
-        if let codec = info.videoTrack?.codec {
-          LabeledContent("Video", value: codec)
-          if let range = playback.dynamicRange { LabeledContent("Dynamic Range", value: range) }
-          LabeledContent("Subtitles", value: playback.subtitleLabel)
-          LabeledContent(
-            "Display Size",
-            value:
-              "\(Int(playback.displaySize.width.rounded())) × \(Int(playback.displaySize.height.rounded()))"
-          )
-        }
-        if let audio = info.audioTrack {
-          LabeledContent("Audio", value: audio.codec)
-        }
-      }.formStyle(.grouped)
-    } else {
-      Text("No file details available.").foregroundStyle(.secondary)
+    .onDisappear {
+      presentation.restoreSystemUI()
+      window.close()
     }
   }
+}
 
-  private var openButton: some View {
-    Button("Open File…") { window.showPanel(.open) }.controlSize(.large)
+private struct WelcomeView: View {
+  @State private var hovered: UUID?
+  let window: PlayerWindow
+  var body: some View {
+    ViewThatFits(in: .vertical) {
+      VStack(spacing: 16) {
+        Image(systemName: "play.rectangle").font(.system(size: 48, weight: .light))
+          .foregroundStyle(.secondary).accessibilityHidden(true)
+        VStack(spacing: 4) {
+          Text("Takt").font(.largeTitle.bold())
+          Text("Every frame in time.").foregroundStyle(.secondary)
+        }
+        actions
+        if !window.history.recent.isEmpty {
+          VStack(alignment: .leading, spacing: 8) {
+            HStack {
+              Text("Recent").font(.headline)
+              Spacer()
+              Button("Clear Recent") { window.history.clearRecent() }.buttonStyle(.link)
+            }
+            ForEach(window.history.recent.prefix(4), id: \.self) { id in
+              if let file = window.history.files[id] {
+                Button {
+                  window.openRecent(id)
+                } label: {
+                  HStack {
+                    Text(file.name).lineLimit(1).truncationMode(.middle).help(file.name)
+                    Spacer()
+                    if let seconds = window.history.position(for: id) {
+                      Text(mediaTimeLabel(seconds)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                  }.padding(.horizontal, 6).padding(.vertical, 3).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                  .background(
+                    .primary.opacity(hovered == id ? 0.08 : 0), in: .rect(cornerRadius: 6)
+                  )
+                  .onHover { inside in hovered = inside ? id : nil }
+                  .contextMenu {
+                    Button("Reveal in Finder") { window.reveal(id) }
+                    Button("Locate File…") { window.showPanel(.locate(id)) }
+                    Button("Remove from Recent") { window.history.removeRecent(id) }
+                  }
+              }
+            }
+          }.frame(maxWidth: 320).padding(.top, 10)
+        }
+      }.padding()
+      actions
+    }
+  }
+  private var actions: some View {
+    VStack(spacing: 10) {
+      Button("Open File…") { window.showPanel(.open) }.controlSize(.large).buttonStyle(
+        .glassProminent)
+      Text("Drop audio or video files here").foregroundStyle(.secondary)
+    }
   }
 }

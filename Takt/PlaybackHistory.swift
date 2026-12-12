@@ -30,16 +30,28 @@ final class PlaybackHistory {
   }
 
   private let defaults: UserDefaults
+  private let bookmarksURL: URL
+  private var positions: [String: Double]
   private(set) var files: [UUID: File]
+  private(set) var recent: [UUID] {
+    didSet { defaults.set(recent.map(\.uuidString), forKey: "history.recent") }
+  }
   var launchFile: UUID?
 
-  init(defaults: UserDefaults = .standard) {
+  init(
+    defaults: UserDefaults = .standard,
+    bookmarksURL: URL = URL.applicationSupportDirectory.appending(path: "Bookmarks.plist")
+  ) {
     self.defaults = defaults
-    files =
-      defaults.data(forKey: "history.files").flatMap {
-        try? PropertyListDecoder().decode([UUID: File].self, from: $0)
-      } ?? [:]
-    launchFile = defaults.string(forKey: "history.lastOpened").flatMap(UUID.init(uuidString:))
+    self.bookmarksURL = bookmarksURL
+    let data = try? Data(contentsOf: bookmarksURL)
+    let files =
+      data.flatMap { try? PropertyListDecoder().decode([UUID: File].self, from: $0) } ?? [:]
+    self.files = files
+    positions = defaults.dictionary(forKey: "history.positions") as? [String: Double] ?? [:]
+    let saved = defaults.stringArray(forKey: "history.recent") ?? []
+    recent = saved.compactMap(UUID.init(uuidString:)).filter { files[$0] != nil }
+    launchFile = recent.first
   }
 
   func remember(_ urls: [URL]) throws -> [UUID] {
@@ -66,7 +78,10 @@ final class PlaybackHistory {
   }
 
   private func store(_ updated: [UUID: File]) throws {
-    defaults.set(try PropertyListEncoder().encode(updated), forKey: "history.files")
+    // Bookmarks can grow with every playlist. Position updates never rewrite this archive.
+    try FileManager.default.createDirectory(
+      at: bookmarksURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try PropertyListEncoder().encode(updated).write(to: bookmarksURL, options: .atomic)
     files = updated
   }
 
@@ -85,14 +100,22 @@ final class PlaybackHistory {
     return url
   }
 
-  private var positions: [String: Double] {
-    defaults.dictionary(forKey: "history.positions") as? [String: Double] ?? [:]
+  func didOpen(_ id: UUID) {
+    recent = [id] + recent.lazy.filter { $0 != id }.prefix(9)
   }
 
-  func didOpen(_ id: UUID) { defaults.set(id.uuidString, forKey: "history.lastOpened") }
+  func removeRecent(_ id: UUID) {
+    recent.removeAll { $0 == id }
+    if launchFile == id { launchFile = recent.first }
+  }
+
+  func clearRecent() {
+    recent = []
+    launchFile = nil
+  }
+
   func position(for id: UUID) -> Double? { positions[id.uuidString] }
   func save(_ seconds: Double?, for id: UUID) {
-    var positions = self.positions
     guard positions[id.uuidString] != seconds else { return }
     positions[id.uuidString] = seconds
     defaults.set(positions, forKey: "history.positions")

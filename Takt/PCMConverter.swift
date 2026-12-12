@@ -76,20 +76,23 @@ final class PCMConverter {
     try checkFFmpeg(count)
     let start = nextOutputTime
     nextOutputTime = start + CMTime(value: Int64(count), timescale: sampleRate)
-    // Round both bounds up to retain exactly the sample starts in [target, end).
-    let first = max(
-      0, (target - start).convertScale(sampleRate, method: .roundTowardPositiveInfinity).value)
+    // Only boundary buffers need sample-accurate trimming. Round up to keep starts in [target, end).
+    guard count > 0, nextOutputTime > target else { return nil }
+    let first =
+      start < target
+      ? (target - start).convertScale(sampleRate, method: .roundTowardPositiveInfinity).value : 0
     let last =
-      end.isNumeric
-      ? min(
-        Int64(count),
-        (end - start).convertScale(sampleRate, method: .roundTowardPositiveInfinity).value)
+      end.isNumeric && end < nextOutputTime
+      ? (end - start).convertScale(sampleRate, method: .roundTowardPositiveInfinity).value
       : Int64(count)
     guard first < last else { return nil }
+    if first != 0 || last < capacity {
+      bytes = bytes[Int(first) * bytesPerFrame..<Int(last) * bytesPerFrame]
+    }
     return PCMSampleBuffer(
-      audioDataBuffer: CMReadOnlyDataBlockBuffer(
-        bytes[Int(first) * bytesPerFrame..<Int(last) * bytesPerFrame]),
-      formatDescription: format, sampleCount: Int(last - first),
-      presentationTimeStamp: start + CMTime(value: first, timescale: sampleRate))
+      audioDataBuffer: CMReadOnlyDataBlockBuffer(bytes), formatDescription: format,
+      sampleCount: Int(last - first),
+      presentationTimeStamp: first == 0
+        ? start : start + CMTime(value: first, timescale: sampleRate))
   }
 }

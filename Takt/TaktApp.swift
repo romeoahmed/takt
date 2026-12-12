@@ -11,21 +11,23 @@ extension FocusedValues {
 
 @main
 struct TaktApp: App {
-  @State private var history = PlaybackHistory(defaults: historyDefaults)
+  @State private var history = makeHistory()
 
-  private static var historyDefaults: UserDefaults {
+  private static func makeHistory() -> PlaybackHistory {
     #if DEBUG
       let suite = "io.github.romeoahmed.Takt.ui-tests"
       if let mode = UserDefaults.standard.string(forKey: "TaktTestHistory"),
         let defaults = UserDefaults(suiteName: suite)
       {
+        let bookmarks = URL.applicationSupportDirectory.appending(path: suite + ".plist")
         if mode == "reset" {
+          try? FileManager.default.removeItem(at: bookmarks)
           defaults.removePersistentDomain(forName: suite)
         }
-        return defaults
+        return PlaybackHistory(defaults: defaults, bookmarksURL: bookmarks)
       }
     #endif
-    return .standard
+    return PlaybackHistory()
   }
 
   var body: some Scene {
@@ -36,12 +38,13 @@ struct TaktApp: App {
     .commands {
       SidebarCommands()
       InspectorCommands()
-      PlayerCommands()
+      PlayerCommands(history: history)
     }
   }
 }
 
 private struct PlayerCommands: Commands {
+  let history: PlaybackHistory
   @FocusedValue(\.playerWindow) private var window
   @Environment(\.openWindow) private var openWindow
 
@@ -58,82 +61,70 @@ private struct PlayerCommands: Commands {
       Button("Add Files to Playlist…") { window?.showPanel(.append) }
         .keyboardShortcut("o", modifiers: [.command, .shift])
         .disabled(window == nil)
-    }
-    CommandMenu("Playback") {
-      Group {
-        Button(window?.playback?.playPauseAction.title ?? "Play") { window?.togglePlayPause() }
-        Divider()
-        Button("Back 5 Seconds") { window?.skip(by: -5) }.keyboardShortcut(.leftArrow)
-        Button("Forward 5 Seconds") { window?.skip(by: 5) }.keyboardShortcut(.rightArrow)
-        Picker(
-          "Speed",
-          selection: Binding(
-            get: { window?.playback?.speed ?? 1 }, set: { window?.playback?.speed = $0 })
-        ) {
-          ForEach(Playback.speeds, id: \.self) { speed in Text("\(speed.formatted())×").tag(speed) }
-        }.pickerStyle(.menu)
-        Button(window?.playback?.volume.isMuted == true ? "Unmute" : "Mute") {
-          window?.playback?.volume.isMuted.toggle()
-        }
-        .disabled(window?.playback?.info?.hasAudio != true)
-      }
-      .disabled(window?.isReady != true)
-      Divider()
-      if let window, let player = window.playback, let info = player.info {
-        if info.audioTracks.count > 1 {
-          Picker(
-            "Audio Track",
-            selection: Binding(
-              get: { info.audioTrack?.id }, set: { if let id = $0 { player.selectAudio(id) } })
-          ) {
-            ForEach(info.audioTracks) { track in
-              Text(track.label).tag(Optional(track.id))
+      Menu("Open Recent") {
+        ForEach(history.recent, id: \.self) { id in
+          if let file = history.files[id] {
+            Button(file.name) {
+              if let window { window.openRecent(id) } else { openWindow(value: id) }
             }
-          }.pickerStyle(.menu)
-        }
-        if info.hasVideo {
-          Menu("Subtitles") {
-            Picker(
-              "Subtitle Track",
-              selection: Binding(
-                get: { player.subtitleSelection }, set: { player.selectSubtitle($0) })
-            ) {
-              Text("Off").tag(nil as SubtitleSelection?)
-              ForEach(info.subtitleTracks) { track in
-                Text(track.label).tag(Optional(SubtitleSelection.embedded(track.id)))
-              }
-              if case .external(let url) = player.subtitleSelection {
-                Text(url.lastPathComponent).tag(player.subtitleSelection)
-              }
-            }.pickerStyle(.inline)
-            Button("Open Subtitle File…") { window.showPanel(.subtitle) }
           }
         }
-        if !info.chapters.isEmpty {
-          Picker(
-            "Chapters",
-            selection: Binding(
-              get: { player.currentChapterID },
-              set: { id in
-                if let chapter = info.chapters.first(where: { $0.id == id }) {
-                  window.seek(to: chapter.start.seconds)
-                }
-              })
-          ) {
-            ForEach(info.chapters) { chapter in
-              Text("\(mediaTimeLabel(chapter.start.seconds))  \(chapter.title)").tag(
-                Optional(chapter.id))
-            }
-          }.pickerStyle(.menu)
-        }
         Divider()
+        Button("Clear Recent") { history.clearRecent() }.disabled(history.recent.isEmpty)
       }
-      Button("Previous Item") { window?.selectNeighbor(-1) }
-        .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(
-          window?.neighbor(-1) == nil)
-      Button("Next Item") { window?.selectNeighbor(1) }
-        .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(
-          window?.neighbor(1) == nil)
+    }
+    CommandGroup(after: .toolbar) {
+      if let window, let player = window.playback {
+        DisplayCommands(window: window, player: player)
+        PlaybackInfoButton(player: player).keyboardShortcut("i", modifiers: [.command, .shift])
+      }
+    }
+    CommandGroup(after: .windowArrangement) {
+      if let window { FloatCommand(window: window) }
+    }
+    CommandGroup(after: .importExport) {
+      Button("Reveal in Finder") { window?.reveal() }.disabled(window?.currentFile == nil)
+    }
+    CommandMenu("Playback") {
+      if let window, let player = window.playback, let info = player.info {
+        Button(player.playPauseAction.title) { window.togglePlayPause() }
+        SpeedMenu(player: player)
+        Divider()
+        Button("Back 5 Seconds") { window.skip(by: -5) }.keyboardShortcut(.leftArrow)
+        Button("Forward 5 Seconds") { window.skip(by: 5) }.keyboardShortcut(.rightArrow)
+        Button("Go to Time…") { window.showsTimeEntry = true }.keyboardShortcut("j")
+        if info.hasVideo {
+          Button("Previous Frame") { window.step(.previous) }
+          Button("Next Frame") { window.step(.next) }
+        }
+        LoopMenu(window: window, player: player)
+        ChapterMenu(window: window, player: player, info: info)
+        Divider()
+        Button("Previous Item") { window.selectNeighbor(-1) }
+          .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(
+            window.neighbor(-1) == nil)
+        Button("Next Item") { window.selectNeighbor(1) }
+          .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(
+            window.neighbor(1) == nil)
+      } else {
+        Button("Play") {}.disabled(true)
+      }
+    }
+    CommandMenu("Audio") {
+      if let window, let player = window.playback, let info = player.info, info.hasAudio {
+        AudioMenu(player: player, info: info)
+        Button(player.volume.isMuted ? "Unmute" : "Mute") { player.volume.isMuted.toggle() }
+        DelayMenu(window: window, player: player, audio: true)
+      } else {
+        Button("Mute") {}.disabled(true)
+      }
+    }
+    CommandMenu("Subtitles") {
+      if let window, let player = window.playback, player.info?.hasVideo == true {
+        SubtitleOptions(window: window, player: player)
+      } else {
+        Button("Open Subtitle File…") {}.disabled(true)
+      }
     }
   }
 }

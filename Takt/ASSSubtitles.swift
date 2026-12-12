@@ -12,7 +12,14 @@ final class ASSSubtitles {
   private let library: OpaquePointer
   private let renderer: OpaquePointer
   private let track: UnsafeMutablePointer<ASS_Track>
+  let isPlainText: Bool
   private var frameSize = CGSize.zero
+
+  var scriptSize: CGSize? {
+    let script = track.pointee
+    guard script.PlayResX > 0 && script.PlayResY > 0 else { return nil }
+    return CGSize(width: Int(script.PlayResX), height: Int(script.PlayResY))
+  }
 
   enum Source {
     case script(URL)
@@ -27,10 +34,12 @@ final class ASSSubtitles {
     let loadedTrack: UnsafeMutablePointer<ASS_Track>?
     switch source {
     case .script(let url):
+      isPlainText = false
       let scoped = url.startAccessingSecurityScopedResource()
       defer { if scoped { url.stopAccessingSecurityScopedResource() } }
       loadedTrack = url.withUnsafeFileSystemRepresentation { ass_read_file(library, $0, nil) }
-    case .packets:
+    case .packets(_, let codec):
+      isPlainText = codec.codec_id != AV_CODEC_ID_ASS && codec.codec_id != AV_CODEC_ID_SSA
       loadedTrack = ass_new_track(library)
     }
     guard let track = loadedTrack else {
@@ -79,7 +88,8 @@ final class ASSSubtitles {
         track, UnsafeRawPointer(header).assumingMemoryBound(to: CChar.self),
         codec.subtitle_header_size)
     }
-    if ![AV_CODEC_ID_ASS, AV_CODEC_ID_SSA].contains(codec.codec_id) {
+    // Converted cues use square pixels and wrap within the visible viewport.
+    if isPlainText {
       ass_set_pixel_aspect(renderer, 1)
       ass_track_set_feature(track, ASS_FEATURE_WRAP_UNICODE, 1)
     }
@@ -92,6 +102,11 @@ final class ASSSubtitles {
   func tiles(at milliseconds: Int64, size: CGSize, picture: VideoPicture, refresh: Bool)
     -> [SubtitleTile]?
   {
+    // Tile bounds are normalized. Let Metal magnify the masks beyond 4K.
+    let scale = min(1, 4096 / max(size.width, size.height))
+    let size = CGSize(
+      width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded())
+    )
     let resized = size != frameSize
     frameSize = size
     ass_set_storage_size(
@@ -107,6 +122,7 @@ final class ASSSubtitles {
       guard image.w > 0, image.h > 0, let bytes = image.bitmap else { continue }
       let w = Int(image.w)
       let h = Int(image.h)
+      // libass only guarantees the visible bytes of the last row.
       var mask = Data(capacity: w * h)
       for row in 0..<h { mask.append(bytes + row * Int(image.stride), count: w) }
       let color = image.color
